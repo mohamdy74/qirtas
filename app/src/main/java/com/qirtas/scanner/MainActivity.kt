@@ -1,0 +1,443 @@
+package com.qirtas.scanner
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.fragment.app.FragmentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.FabPosition
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LargeFloatingActionButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.qirtas.scanner.ui.PdfViewModel
+import com.qirtas.scanner.ui.ScannerViewModel
+import com.qirtas.scanner.ui.screens.CameraScreen
+import com.qirtas.scanner.ui.screens.DocumentScreen
+import com.qirtas.scanner.ui.screens.ExpensesScreen
+import com.qirtas.scanner.ui.screens.FilesScreen
+import com.qirtas.scanner.ui.screens.HomeScreen
+import com.qirtas.scanner.ui.screens.LockScreen
+import com.qirtas.scanner.ui.screens.LongOperationDialog
+import com.qirtas.scanner.ui.screens.PdfDetailScreen
+import com.qirtas.scanner.ui.screens.PdfHomeScreen
+import com.qirtas.scanner.ui.screens.ReviewScreen
+import com.qirtas.scanner.ui.screens.SettingsScreen
+import com.qirtas.scanner.ui.screens.TrashScreen
+import com.qirtas.scanner.ui.theme.QirtasTheme
+import com.qirtas.scanner.update.UpdateAvailableDialog
+import com.qirtas.scanner.update.UpdateChecker
+import com.qirtas.scanner.update.UpdatePrefs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+object Routes {
+    // v1 tabs (bottom navigation).
+    const val TOOLS = "tools"
+    const val FILES = "files"
+    const val SCANS = "scans"
+    const val SETTINGS = "settings"
+    // Detail + Phase 2 scanner flow (no bottom bar).
+    const val PDF_DETAIL = "pdf/{pdfId}"
+    const val CAMERA = "camera"
+    const val REVIEW = "review/{pageId}"
+    const val DOCUMENT = "document/{docId}"
+    const val EXPENSES = "expenses"
+    const val TRASH = "trash"
+}
+
+class MainActivity : FragmentActivity() {
+
+    /** URIs shared into the app (ACTION_SEND / SEND_MULTIPLE); consumed once in composition. */
+    private val pendingShare = kotlinx.coroutines.flow.MutableStateFlow<List<Uri>?>(null)
+
+    /** Single URI opened with the app (ACTION_VIEW from a file manager / browser); consumed once in composition. */
+    private val pendingView = kotlinx.coroutines.flow.MutableStateFlow<Uri?>(null)
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(LanguageManager.wrap(newBase))
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingShare.value = extractSharedUris(intent)
+        pendingView.value = extractViewUri(intent)
+    }
+
+    /**
+     * Open-with-Qirtas (v1): the URI from an ACTION_VIEW intent
+     * (tapping a PDF/image in a file manager), or null for anything
+     * else (normal launch, shortcut, share).
+     */
+    private fun extractViewUri(intent: Intent): Uri? =
+        if (intent.action == Intent.ACTION_VIEW) intent.data else null
+
+    /**
+     * Share-to-Qirtas (v1): pulls the shared stream URI(s) out of a
+     * SEND / SEND_MULTIPLE intent. Returns an empty list for anything
+     * else (normal launch, shortcut).
+     */
+    private fun extractSharedUris(intent: Intent): List<Uri> {
+        return when (intent.action) {
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                val uri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                listOfNotNull(uri)
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) ?: emptyList()
+            }
+            else -> emptyList()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        pendingShare.value = extractSharedUris(intent).takeIf { it.isNotEmpty() }
+        pendingView.value = extractViewUri(intent)
+        ThemeManager.init(applicationContext)
+        // Home-screen scan shortcut (v1): the launcher shortcut passes
+        // qirtas_action=scan so the camera opens directly.
+        val startDestination =
+            if (intent?.getStringExtra("qirtas_action") == "scan") Routes.CAMERA
+            else Routes.TOOLS
+        setContent {
+            val isDark by ThemeManager.isDark.collectAsState()
+            QirtasTheme(darkTheme = isDark) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    // App lock (v1): gate on cold start only; unlocking
+                    // once keeps the session open (see AppLockManager).
+                    // P0-8: rememberSaveable — plain remember{} re-locks
+                    // the app on rotation (unlocked resets to false).
+                    var unlocked by rememberSaveable {
+                        mutableStateOf(
+                            !AppLockManager.isLockEnabled(applicationContext)
+                        )
+                    }
+                    if (!unlocked) {
+                        LockScreen(onUnlocked = { unlocked = true })
+                        return@Surface
+                    }
+                    val navController = rememberNavController()
+                    // Shared with the Review flow: the import pickers queue
+                    // pages here; each Review Done pops the next one.
+                    val scannerViewModel: ScannerViewModel = viewModel()
+                    val pdfViewModel: PdfViewModel = viewModel()
+                    // Share-to-Qirtas: consume shared URIs once — PDFs go
+                    // to the library, images go through Review (crop +
+                    // filters) exactly like a gallery import.
+                    val shareUris by pendingShare.collectAsState()
+                    LaunchedEffect(shareUris) {
+                        val uris = shareUris ?: return@LaunchedEffect
+                        pendingShare.value = null
+                        if (uris.isEmpty()) return@LaunchedEffect
+                        val (images, pdfs) = uris.partition { uri ->
+                            (contentResolver.getType(uri) ?: intent?.type ?: "")
+                                .startsWith("image/")
+                        }
+                        if (pdfs.isNotEmpty()) {
+                            pdfViewModel.importPdfs(pdfs)
+                            navController.navigate(Routes.FILES) {
+                                launchSingleTop = true
+                            }
+                        }
+                        if (images.isNotEmpty()) {
+                            val ids = scannerViewModel.importImageUris(images)
+                            val first = ids.firstOrNull()
+                            if (first != null) {
+                                navController.navigate("review/$first")
+                            } else {
+                                navController.navigate(Routes.SCANS) {
+                                    popUpTo(Routes.TOOLS)
+                                    launchSingleTop = true
+                                }
+                            }
+                        }
+                    }
+                    // Open-with-Qirtas (v1): consume a VIEW URI once.
+                    // The original file is never touched — importSinglePdf
+                    // / importImageUris copy it into the app library first
+                    // (a corrupt or unreadable file just lands the user in
+                    // the library instead of a dead end). A PDF opens in
+                    // its document view; an image opens in Review, exactly
+                    // like a gallery import.
+                    val viewUri by pendingView.collectAsState()
+                    LaunchedEffect(viewUri) {
+                        val uri = viewUri ?: return@LaunchedEffect
+                        pendingView.value = null
+                        val type = contentResolver.getType(uri) ?: intent?.type ?: ""
+                        if (type.startsWith("image/")) {
+                            val ids = scannerViewModel.importImageUris(listOf(uri))
+                            val first = ids.firstOrNull()
+                            if (first != null) {
+                                navController.navigate("review/$first")
+                            } else {
+                                navController.navigate(Routes.SCANS) {
+                                    popUpTo(Routes.TOOLS)
+                                    launchSingleTop = true
+                                }
+                            }
+                        } else {
+                            val record = pdfViewModel.importSinglePdf(uri)
+                            if (record != null) {
+                                navController.navigate("pdf/${record.id}") {
+                                    launchSingleTop = true
+                                }
+                            } else {
+                                navController.navigate(Routes.FILES) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        }
+                    }
+                    val backStackEntry by navController.currentBackStackEntryAsState()
+                    val currentRoute = backStackEntry?.destination?.route
+                    // Update auto-check (v1, OFF by default): one check per
+                    // cold start, only when the user enabled it in
+                    // Settings. No background work, no push, no data
+                    // leaves the device — just the public Releases list.
+                    var updateInfo by remember {
+                        mutableStateOf<UpdateChecker.UpdateInfo?>(null)
+                    }
+                    LaunchedEffect(Unit) {
+                        if (!UpdatePrefs.isAutoCheckEnabled(applicationContext)) return@LaunchedEffect
+                        val result = withContext(Dispatchers.IO) {
+                            UpdateChecker.check(BuildConfig.VERSION_NAME)
+                        }
+                        if (result is UpdateChecker.Result.Available) {
+                            updateInfo = result.info
+                        }
+                    }
+                    if (updateInfo != null) {
+                        UpdateAvailableDialog(
+                            info = updateInfo!!,
+                            onDismiss = { updateInfo = null }
+                        )
+                    }
+                    // Long operations (study rec 8 / audit F8): one
+                    // progress + cancel dialog for both ViewModels.
+                    // The dialog cancels the owning ViewModel.
+                    val pdfOperation by pdfViewModel.operation.collectAsState()
+                    val scanOperation by scannerViewModel.operation.collectAsState()
+                    val activeOperation = pdfOperation ?: scanOperation
+                    if (activeOperation != null) {
+                        LongOperationDialog(
+                            operation = activeOperation,
+                            onCancel = {
+                                when (activeOperation.source) {
+                                    com.qirtas.scanner.pdf.LongOperation.Source.PDF ->
+                                        pdfViewModel.cancelOperation()
+                                    com.qirtas.scanner.pdf.LongOperation.Source.SCAN ->
+                                        scannerViewModel.cancelOperation()
+                                }
+                            }
+                        )
+                    }
+                    val showBottomBar = currentRoute in
+                        setOf(Routes.TOOLS, Routes.FILES, Routes.SCANS, Routes.SETTINGS)
+                    Scaffold(
+                        floatingActionButton = {
+                            if (currentRoute == Routes.TOOLS) {
+                                LargeFloatingActionButton(
+                                    onClick = { navController.navigate(Routes.CAMERA) },
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ) {
+                                    Icon(
+                                        Icons.Filled.PhotoCamera,
+                                        contentDescription = stringResource(R.string.tool_scan)
+                                    )
+                                }
+                            }
+                        },
+                        floatingActionButtonPosition = FabPosition.End,
+                        bottomBar = {
+                            if (showBottomBar) {
+                                NavigationBar {
+                                    bottomTab(
+                                        navController = navController,
+                                        currentRoute = currentRoute,
+                                        route = Routes.TOOLS,
+                                        icon = { Icon(Icons.Filled.GridView, contentDescription = null) },
+                                        label = stringResource(R.string.nav_tools)
+                                    )
+                                    bottomTab(
+                                        navController = navController,
+                                        currentRoute = currentRoute,
+                                        route = Routes.FILES,
+                                        icon = { Icon(Icons.Filled.Folder, contentDescription = null) },
+                                        label = stringResource(R.string.nav_files)
+                                    )
+                                    bottomTab(
+                                        navController = navController,
+                                        currentRoute = currentRoute,
+                                        route = Routes.SCANS,
+                                        icon = { Icon(Icons.Filled.DocumentScanner, contentDescription = null) },
+                                        label = stringResource(R.string.nav_scans)
+                                    )
+                                    bottomTab(
+                                        navController = navController,
+                                        currentRoute = currentRoute,
+                                        route = Routes.SETTINGS,
+                                        icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                                        label = stringResource(R.string.nav_settings)
+                                    )
+                                }
+                            }
+                        }
+                    ) { padding ->
+                        NavHost(
+                            navController = navController,
+                            startDestination = startDestination,
+                            modifier = Modifier.padding(padding)
+                        ) {
+                            composable(Routes.TOOLS) {
+                                PdfHomeScreen(
+                                    onPdfClick = { pdfId ->
+                                        navController.navigate("pdf/$pdfId")
+                                    },
+                                    onScanClick = { navController.navigate(Routes.CAMERA) },
+                                    onViewAllFiles = { navController.navigate(Routes.FILES) },
+                                    onReviewFirstPage = { pageId ->
+                                        navController.navigate("review/$pageId")
+                                    }
+                                )
+                            }
+                            composable(Routes.FILES) {
+                                FilesScreen(
+                                    onPdfClick = { pdfId ->
+                                        navController.navigate("pdf/$pdfId")
+                                    },
+                                    onTrashClick = { navController.navigate(Routes.TRASH) }
+                                )
+                            }
+                            composable(Routes.SCANS) {
+                                HomeScreen(
+                                    onScanClick = { navController.navigate(Routes.CAMERA) },
+                                    onDocumentClick = { docId ->
+                                        navController.navigate("document/$docId")
+                                    },
+                                    onExpensesClick = { navController.navigate(Routes.EXPENSES) }
+                                )
+                            }
+                            composable(Routes.SETTINGS) {
+                                SettingsScreen()
+                            }
+                            composable(Routes.PDF_DETAIL) { backStackEntry ->
+                                PdfDetailScreen(
+                                    pdfId = backStackEntry.arguments?.getString("pdfId") ?: ""
+                                )
+                            }
+                            composable(Routes.CAMERA) {
+                                CameraScreen(
+                                    onCaptured = { pageId ->
+                                        navController.navigate("review/$pageId")
+                                    },
+                                    onClose = { navController.popBackStack() },
+                                    onPdfCreated = { pdfId ->
+                                        navController.navigate("pdf/$pdfId")
+                                    },
+                                    onReviewFirstPage = { pageId ->
+                                        navController.navigate("review/$pageId")
+                                    }
+                                )
+                            }
+                            composable(Routes.REVIEW) { backStackEntry ->
+                                ReviewScreen(
+                                    pageId = backStackEntry.arguments?.getString("pageId") ?: "",
+                                    onDone = {
+                                        // Imported batch: review the next queued
+                                        // page; when the queue is empty, Scans.
+                                        val next = scannerViewModel.popNextReview()
+                                        if (next != null) {
+                                            navController.navigate("review/$next") {
+                                                launchSingleTop = true
+                                            }
+                                        } else {
+                                            navController.navigate(Routes.SCANS) {
+                                                popUpTo(Routes.TOOLS)
+                                                launchSingleTop = true
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                            composable(Routes.DOCUMENT) { backStackEntry ->
+                                DocumentScreen(
+                                    docId = backStackEntry.arguments?.getString("docId") ?: "",
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(Routes.EXPENSES) {
+                                ExpensesScreen(
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(Routes.TRASH) {
+                                TrashScreen()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun androidx.compose.foundation.layout.RowScope.bottomTab(
+        navController: androidx.navigation.NavController,
+        currentRoute: String?,
+        route: String,
+        icon: @Composable () -> Unit,
+        label: String
+    ) {
+        NavigationBarItem(
+            selected = currentRoute == route,
+            onClick = {
+                navController.navigate(route) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            },
+            icon = icon,
+            label = { Text(label) }
+        )
+    }
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Sampled flat field colour of the picked Q-lettermark artwork (#2).
+         UI ink token stays #1D3557; this is the icon field only, so the
+         adaptive foreground edge blends with zero seam. -->
+    <color name="ic_launcher_background">#083059</color>
+</resources>

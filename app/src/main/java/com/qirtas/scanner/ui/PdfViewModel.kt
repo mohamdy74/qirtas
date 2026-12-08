@@ -1,0 +1,737 @@
+package com.qirtas.scanner.ui
+
+import android.app.Application
+import android.content.ContentValues
+import android.graphics.Bitmap
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import com.qirtas.scanner.R
+import com.qirtas.scanner.data.DatabaseProvider
+import com.qirtas.scanner.data.PdfFile
+import com.qirtas.scanner.pdf.LongOperation
+import com.qirtas.scanner.pdf.MemoryGuard
+import com.qirtas.scanner.pdf.MemoryLimits
+import com.qirtas.scanner.pdf.OperationCancelledException
+import com.qirtas.scanner.pdf.PdfAnnotations
+import com.qirtas.scanner.pdf.PdfSecurity
+import com.qirtas.scanner.pdf.PdfTools
+import com.qirtas.scanner.pdf.ProgressListener
+import com.qirtas.scanner.work.LargeOperationWorker
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.io.OutputStream
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Phase 1 view model: the PDF toolkit.
+ * All files live in app-private storage; Room holds the records.
+ * Every editing operation writes a NEW file — the original is never
+ * overwritten.
+ */
+class PdfViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val dao = DatabaseProvider.get(app).dao()
+    private val pdfsDir = File(app.filesDir, "pdfs").apply { mkdirs() }
+
+    /** The app-private directory holding the user's PDFs (for backup). */
+    val pdfsDirectory: File get() = pdfsDir
+
+    private val _pdfs = MutableStateFlow<List<PdfFile>>(emptyList())
+    val pdfs: StateFlow<List<PdfFile>> = _pdfs
+
+    /** Trash bin contents (live list, newest trashed first). */
+    private val _trash = MutableStateFlow<List<PdfFile>>(emptyList())
+    val trash: StateFlow<List<PdfFile>> = _trash
+
+    private val _query = MutableStateFlow("")
+    val query: StateFlow<String> = _query
+
+    // ---- Long operations: progress + cancel (large-files study, rec 8) ----
+    // Any operation that can exceed ~2s reports here (label + page X of
+    // Y); MainActivity shows one progress dialog with a working Cancel
+    // button. Cancellation is cooperative: the PdfTools callbacks check
+    // the flag after every page and throw OperationCancelledException.
+    private val _operation = MutableStateFlow<LongOperation?>(null)
+    val operation: StateFlow<LongOperation?> = _operation
+
+    /** One-shot human-readable notice (cancelled / refused) for the
+     *  screen that started the operation; read it with [consumeNotice]. */
+    private val _notice = MutableStateFlow<String?>(null)
+
+    fun consumeNotice(): String? {
+        val n = _notice.value
+        _notice.value = null
+        return n
+    }
+
+    private val cancelRequested = AtomicBoolean(false)
+    private var currentWorkId: UUID? = null
+
+    /** Cancels the in-flight long operation (direct or WorkManager). */
+    fun cancelOperation() {
+        cancelRequested.set(true)
+        currentWorkId?.let {
+            WorkManager.getInstance(getApplication()).cancelWorkById(it)
+        }
+    }
+
+    private fun progressListener(labelRes: Int): ProgressListener = { done, total ->
+        _operation.value = LongOperation(labelRes, done, total, LongOperation.Source.PDF)
+        !cancelRequested.get()
+    }
+
+    /** Runs [block] with progress reporting + cancel handling. Returns
+     *  null when the user cancelled (and posts the notice).
+     *  P0-5: PdfBox throws IOException on corrupt/truncated PDFs and
+     *  InvalidPasswordException on protected ones. Without these
+     *  catches the exception escapes the bare scope.launch callers in
+     *  the screens (no CoroutineExceptionHandler) and crashes the app.
+     *  Cancellation and bad-range errors are rethrown, never swallowed. */
+    private suspend fun <T> withOperation(labelRes: Int, block: (ProgressListener) -> T): T? {
+        cancelRequested.set(false)
+        return try {
+            block(progressListener(labelRes))
+        } catch (e: OperationCancelledException) {
+            _notice.value = getApplication<Application>().getString(R.string.operation_cancelled)
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalArgumentException) {
+            throw e
+        } catch (e: InvalidPasswordException) {
+            _notice.value = getApplication<Application>().getString(R.string.pdf_password_protected)
+            null
+        } catch (e: IOException) {
+            _notice.value = getApplication<Application>().getString(R.string.pdf_corrupt)
+            null
+        } catch (e: Exception) {
+            _notice.value = getApplication<Application>().getString(R.string.status_pdf_failed)
+            null
+        } finally {
+            _operation.value = null
+        }
+    }
+
+    /**
+     * P0-5: same PdfBox guard as [withOperation], for the operations
+     * that do not report progress. Returns [fallback] and posts a
+     * user-friendly notice instead of crashing on a corrupt PDF.
+     */
+    private suspend fun <T> guardPdf(fallback: T, block: suspend () -> T): T {
+        return try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalArgumentException) {
+            throw e
+        } catch (e: InvalidPasswordException) {
+            _notice.value = getApplication<Application>().getString(R.string.pdf_password_protected)
+            fallback
+        } catch (e: IOException) {
+            _notice.value = getApplication<Application>().getString(R.string.pdf_corrupt)
+            fallback
+        } catch (e: Exception) {
+            _notice.value = getApplication<Application>().getString(R.string.status_pdf_failed)
+            fallback
+        }
+    }
+
+    /**
+     * Graceful degradation (study rec 12): returns true when the
+     * operation must NOT start — the phone is too low on memory for a
+     * file this big. Posts a polite refusal instead of crashing.
+     * A Warn verdict proceeds (the progress dialog tells the user it
+     * will take a while).
+     */
+    private fun guardRefuses(fileBytes: Long, pageCount: Int): Boolean {
+        val app = getApplication<Application>()
+        return when (val v = MemoryGuard.assess(app, fileBytes, pageCount)) {
+            is MemoryGuard.Verdict.Refuse -> {
+                _notice.value = if (v.availMb >= 0) {
+                    app.getString(R.string.large_file_refused, v.fileMb, v.availMb)
+                } else {
+                    app.getString(R.string.large_file_refused_low, v.fileMb)
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    /**
+     * Small in-memory thumbnail cache (page renders are the slow part).
+     * P0-2: eviction must NEVER recycle. An evicted bitmap may still be
+     * drawn by a visible card (Files/PdfHome/QuickPreview hold the
+     * cache bitmap directly), and recycling it mid-draw crashes with
+     * "Canvas: trying to use a recycled bitmap". Evicted bitmaps are
+     * reclaimed by the GC; explicit recycle() is an optimization, not
+     * a requirement. Callers must still never recycle the returned
+     * bitmap — the cache owns it.
+     */
+    private val thumbCache = object : LinkedHashMap<Pair<Long, Int>, Bitmap>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Long, Int>, Bitmap>): Boolean =
+            size > 32
+    }
+
+    init {
+        refresh()
+        purgeExpiredTrash()
+    }
+
+    fun refresh() {
+        viewModelScope.launch {
+            _pdfs.value = if (_query.value.isBlank()) dao.allPdfFiles()
+            else dao.searchPdfFiles(_query.value)
+            _trash.value = dao.trashedPdfFiles()
+        }
+    }
+
+    fun setQuery(q: String) {
+        _query.value = q
+        refresh()
+    }
+
+    fun pdfFile(record: PdfFile): File = File(pdfsDir, record.fileName)
+
+    fun fileNameFor(base: String, suffix: String): String {
+        val clean = base.replace(Regex("[^A-Za-z0-9_\\- .]"), "_")
+        return "$clean - $suffix.pdf"
+    }
+
+    private fun uniqueFile(name: String): File {
+        var candidate = File(pdfsDir, name)
+        var n = 1
+        while (candidate.exists()) {
+            candidate = File(pdfsDir, name.removeSuffix(".pdf") + " ($n).pdf")
+            n++
+        }
+        return candidate
+    }
+
+    private suspend fun register(file: File, displayName: String): PdfFile {
+        val count = withContext(Dispatchers.IO) { PdfTools.pageCount(file) }
+        val record = PdfFile(
+            name = displayName.removeSuffix(".pdf"),
+            fileName = file.name,
+            pageCount = count,
+            sizeBytes = file.length(),
+            sortOrder = System.currentTimeMillis()
+        )
+        val id = dao.insertPdfFile(record)
+        refresh()
+        return record.copy(id = id)
+    }
+
+    /**
+     * Persists a drag-and-drop file order (Files grid). Assigns
+     * (n-i)*1000 so later drags have room; the list order is the grid order.
+     */
+    fun reorderPdfs(orderedIds: List<Long>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = dao.allPdfFiles().associateBy { it.id }
+            val n = orderedIds.size
+            orderedIds.forEachIndexed { i, id ->
+                current[id]?.let { dao.updatePdfFile(it.copy(sortOrder = (n - i) * 1000L)) }
+            }
+            refresh()
+        }
+    }
+
+    /** Imports PDFs picked via SAF. Returns how many were imported. */
+    suspend fun importPdfs(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
+        var imported = 0
+        val resolver = getApplication<Application>().contentResolver
+        for (uri in uris) {
+            val displayName = queryDisplayName(resolver, uri) ?: "document.pdf"
+            val dest = uniqueFile(displayName)
+            resolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { input.copyTo(it) }
+            }
+            if (PdfTools.pageCount(dest) > 0) {
+                register(dest, displayName)
+                imported++
+            } else {
+                dest.delete()
+            }
+        }
+        imported
+    }
+
+    /** Imports one PDF picked via SAF. Returns the new record, or null when the file is not a valid PDF. */
+    suspend fun importSinglePdf(uri: Uri): PdfFile? = withContext(Dispatchers.IO) {
+        val resolver = getApplication<Application>().contentResolver
+        val displayName = queryDisplayName(resolver, uri) ?: "document.pdf"
+        val dest = uniqueFile(displayName)
+        resolver.openInputStream(uri)?.use { input ->
+            dest.outputStream().use { input.copyTo(it) }
+        }
+        if (PdfTools.pageCount(dest) > 0) register(dest, displayName)
+        else { dest.delete(); null }
+    }
+
+    /**
+     * Deletes a PDF for good (file + record). Prefer [trashPdf] — this
+     * is only for the trash bin's "delete forever" and "empty trash".
+     */
+    fun deletePdf(record: PdfFile) {
+        viewModelScope.launch(Dispatchers.IO) {
+            pdfFile(record).delete()
+            dao.deletePdfFile(record.id)
+            refresh()
+        }
+    }
+
+    // ---- Trash bin (v1 batch 4) ----
+
+    /** Moves a PDF to the trash (file stays on disk, restorable for 30 days). */
+    fun trashPdf(record: PdfFile) {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.updatePdfFile(record.copy(deletedAt = System.currentTimeMillis()))
+            refresh()
+        }
+    }
+
+    /** Restores a trashed PDF to the library. */
+    fun restorePdf(record: PdfFile) {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.updatePdfFile(record.copy(deletedAt = null))
+            refresh()
+        }
+    }
+
+    /** Permanently deletes every trashed file whose 30 days are up. Runs on start. */
+    fun purgeExpiredTrash() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cutoff = System.currentTimeMillis() - com.qirtas.scanner.pdf.TrashBin.RETENTION_MS
+            val expired = dao.trashedPdfFiles().filter { it.deletedAt != null && it.deletedAt < cutoff }
+            expired.forEach { pdfFile(it).delete() }
+            if (expired.isNotEmpty()) dao.purgeTrash(cutoff)
+            _trash.value = dao.trashedPdfFiles()
+        }
+    }
+
+    /** Permanently deletes ALL trashed files right now (file + record). */
+    fun emptyTrash() {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.trashedPdfFiles().forEach { pdfFile(it).delete() }
+            dao.emptyTrash()
+            refresh()
+        }
+    }
+
+    // ---- Batch rename (v1 batch 4) ----
+
+    /** Renames one PDF (display name + file on disk). Returns false on a name clash. */
+    suspend fun renamePdf(record: PdfFile, newName: String): Boolean = withContext(Dispatchers.IO) {
+        val clean = newName.trim().removeSuffix(".pdf")
+        if (clean.isEmpty() || clean == record.name) return@withContext false
+        val destName = fileNameFor(clean, "").removeSuffix(" - .pdf") + ".pdf"
+        val dest = File(pdfsDir, destName)
+        if (dest.exists()) return@withContext false
+        if (!pdfFile(record).renameTo(dest)) return@withContext false
+        dao.updatePdfFile(
+            record.copy(name = clean, fileName = dest.name, sizeBytes = dest.length())
+        )
+        refresh()
+        true
+    }
+
+    /**
+     * Renames [records] with one [pattern] (see [BatchRename]): the
+     * first record in list order gets index 1. Files that would clash
+     * with an existing name are skipped and reported in the result.
+     * Returns how many were renamed.
+     */
+    suspend fun batchRename(records: List<PdfFile>, pattern: String): Int =
+        withContext(Dispatchers.IO) {
+            var renamed = 0
+            records.forEachIndexed { i, record ->
+                val name = com.qirtas.scanner.pdf.BatchRename.applyPattern(pattern, i + 1, records.size)
+                if (renamePdf(record, name)) renamed++
+            }
+            renamed
+        }
+
+    // ---- Bookmarks (v1 batch 4) ----
+
+    /** Reads the PDF's bookmarks (empty list when it has none). */
+    suspend fun bookmarks(record: PdfFile): List<com.qirtas.scanner.pdf.Bookmark> =
+        withContext(Dispatchers.IO) {
+            guardPdf(emptyList()) { com.qirtas.scanner.pdf.PdfTools.listBookmarks(pdfFile(record)) }
+        }
+
+    /** Replaces the PDF's bookmarks. Writes a NEW file, original kept. */
+    suspend fun setBookmarks(
+        record: PdfFile,
+        bookmarks: List<com.qirtas.scanner.pdf.Bookmark>
+    ): PdfFile? = withContext(Dispatchers.IO) {
+        guardPdf(null) {
+            val dest = uniqueFile(fileNameFor(record.name, "bookmarked"))
+            com.qirtas.scanner.pdf.PdfTools.setBookmarks(pdfFile(record), bookmarks, dest)
+            register(dest, dest.name)
+        }
+    }
+
+    // ---- Extract images (v1 batch 4) ----
+
+    /**
+     * P2-a: the one MediaStore image-write path (Downloads/Qirtas).
+     * Inserts the row, streams [write] into it, returns true when the
+     * row was created (same counting as the two blocks it replaces —
+     * both counted on a non-null Uri even if the stream failed to open).
+     */
+    private fun saveImageToDownloads(
+        displayName: String,
+        mime: String,
+        write: (OutputStream) -> Unit
+    ): Boolean {
+        val resolver = getApplication<Application>().contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Qirtas")
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return false
+        resolver.openOutputStream(uri)?.use { out -> write(out) }
+        return true
+    }
+
+    /**
+     * Pulls every embedded image out of the PDF into Downloads/Qirtas.
+     * Returns how many images were extracted.
+     */
+    suspend fun extractImages(record: PdfFile): Int = withContext(Dispatchers.IO) {
+        val tmpDir = File(getApplication<Application>().cacheDir, "extract-images").apply { mkdirs() }
+        tmpDir.listFiles()?.forEach { it.delete() }
+        val files = withOperation(R.string.operation_extracting_images) { listener ->
+            com.qirtas.scanner.pdf.PdfTools.extractImages(pdfFile(record), tmpDir, listener)
+        } ?: return@withContext 0
+        var count = 0
+        files.forEach { f ->
+            val mime = if (f.extension.equals("jpg", ignoreCase = true)) "image/jpeg" else "image/png"
+            if (saveImageToDownloads(f.name, mime) { out ->
+                    f.inputStream().use { input -> input.copyTo(out) }
+                }) count++
+            f.delete()
+        }
+        count
+    }
+
+    suspend fun merge(ids: List<Long>): PdfFile? = withContext(Dispatchers.IO) {
+        if (ids.size < 2) return@withContext null
+        val records = ids.mapNotNull { dao.pdfFile(it) }
+        if (records.size < 2) return@withContext null
+        val files = records.map { pdfFile(it) }
+        val totalBytes = files.sumOf { it.length() }
+        val totalPages = records.sumOf { it.pageCount }
+        if (guardRefuses(totalBytes, totalPages)) return@withContext null
+        val dest = uniqueFile("Merged.pdf")
+        val done = withOperation(R.string.operation_merging) { listener ->
+            PdfTools.merge(files, dest, listener)
+            true
+        } ?: return@withContext null
+        if (!done) return@withContext null
+        register(dest, dest.name)
+    }
+
+    suspend fun split(record: PdfFile, range: String): PdfFile? = withContext(Dispatchers.IO) {
+        guardPdf(null) {
+            val dest = uniqueFile(fileNameFor(record.name, "split $range"))
+            PdfTools.split(pdfFile(record), range, dest)
+            register(dest, dest.name)
+        }
+    }
+
+    suspend fun splitAll(record: PdfFile): List<PdfFile> = withContext(Dispatchers.IO) {
+        val outDir = File(getApplication<Application>().cacheDir, "split").apply { mkdirs() }
+        val files = withOperation(R.string.operation_splitting) { listener ->
+            PdfTools.splitAll(pdfFile(record), outDir, listener)
+        } ?: return@withContext emptyList()
+        files.map { f ->
+            val dest = uniqueFile(f.name)
+            f.copyTo(dest, overwrite = true)
+            register(dest, dest.name)
+        }
+    }
+
+    /**
+     * "Split for sharing" (study rec 15): parts of at most 25 MB each,
+     * numbered, registered as separate PDFs so the user can share them
+     * one by one — the offline answer to CamScanner's share-as-link.
+     */
+    suspend fun splitForSharing(record: PdfFile): List<PdfFile> = withContext(Dispatchers.IO) {
+        val file = pdfFile(record)
+        if (guardRefuses(file.length(), record.pageCount)) return@withContext emptyList()
+        val outDir = File(getApplication<Application>().cacheDir, "split-share").apply { mkdirs() }
+        outDir.listFiles()?.forEach { it.delete() }
+        val parts = withOperation(R.string.operation_splitting) { listener ->
+            PdfTools.splitForSharing(file, outDir, MemoryLimits.SHARE_SPLIT_MAX_BYTES, listener)
+        } ?: return@withContext emptyList()
+        parts.map { f ->
+            val dest = uniqueFile(f.name)
+            f.copyTo(dest, overwrite = true)
+            register(dest, dest.name)
+        }
+    }
+
+    /**
+     * Quality-first compress (v1): default quality 92 (not 70).
+     * When [targetBytes] is set, the (DPI, quality) ladder runs until
+     * the file fits under the target (e.g. 5 MB for email).
+     *
+     * Large files (study rec 9): when the input exceeds
+     * [MemoryLimits.LARGE_FILE_WORKER_BYTES], the compress runs in a
+     * WorkManager worker instead of this coroutine — it survives
+     * rotation and the app going to the background, and the same
+     * progress dialog observes it. Smaller files compress inline.
+     */
+    suspend fun compress(
+        record: PdfFile,
+        dpi: Float = 150f,
+        quality: Int = 92,
+        targetBytes: Long? = null
+    ): PdfFile? =
+        withContext(Dispatchers.IO) {
+            val file = pdfFile(record)
+            if (guardRefuses(file.length(), record.pageCount)) return@withContext null
+            val dest = uniqueFile(fileNameFor(record.name, "compressed"))
+            val cacheDir = getApplication<Application>().cacheDir
+            if (file.length() > MemoryLimits.LARGE_FILE_WORKER_BYTES) {
+                return@withContext compressViaWorker(record, dest, dpi, quality, targetBytes)
+            }
+            val done = withOperation(R.string.operation_compressing) { listener ->
+                if (targetBytes != null) {
+                    PdfTools.compressToTargetSize(file, dest, targetBytes, listener, cacheDir)
+                } else {
+                    PdfTools.compress(file, dest, dpi, quality, listener, cacheDir)
+                }
+                true
+            } ?: return@withContext null
+            if (!done) return@withContext null
+            register(dest, dest.name)
+        }
+
+    /** Compresses via [LargeOperationWorker]; observes its progress into
+     *  the shared operation dialog and registers the output on success.
+     *  Returns null on failure / cancellation (notice posted). */
+    private suspend fun compressViaWorker(
+        record: PdfFile,
+        dest: File,
+        dpi: Float,
+        quality: Int,
+        targetBytes: Long?
+    ): PdfFile? {
+        val app = getApplication<Application>()
+        val wm = WorkManager.getInstance(app)
+        val request = OneTimeWorkRequestBuilder<LargeOperationWorker>()
+            .setInputData(
+                LargeOperationWorker.compressInput(pdfFile(record), dest, dpi, quality, targetBytes)
+            )
+            .build()
+        currentWorkId = request.id
+        cancelRequested.set(false)
+        // No await on the enqueue result: the poll loop below treats a
+        // not-yet-present WorkInfo as "keep waiting".
+        wm.enqueue(request)
+        try {
+            while (true) {
+                delay(500)
+                val info = wm.getWorkInfoById(request.id).get() ?: continue
+                val progress = info.progress
+                val total = progress.getInt(LargeOperationWorker.KEY_TOTAL, 0)
+                if (total > 0) {
+                    _operation.value = LongOperation(
+                        R.string.operation_compressing,
+                        progress.getInt(LargeOperationWorker.KEY_DONE, 0),
+                        total,
+                        LongOperation.Source.PDF
+                    )
+                }
+                when (info.state) {
+                    WorkInfo.State.SUCCEEDED -> {
+                        _operation.value = null
+                        currentWorkId = null
+                        return register(dest, dest.name)
+                    }
+                    WorkInfo.State.FAILED -> {
+                        _operation.value = null
+                        currentWorkId = null
+                        val error = info.outputData.getString(LargeOperationWorker.KEY_ERROR)
+                        _notice.value = if (error == "cancelled") {
+                            app.getString(R.string.operation_cancelled)
+                        } else {
+                            app.getString(R.string.status_compress_failed)
+                        }
+                        return null
+                    }
+                    WorkInfo.State.CANCELLED -> {
+                        _operation.value = null
+                        currentWorkId = null
+                        _notice.value = app.getString(R.string.operation_cancelled)
+                        return null
+                    }
+                    else -> {
+                        if (cancelRequested.get()) wm.cancelWorkById(request.id)
+                    }
+                }
+            }
+        } finally {
+            _operation.value = null
+            currentWorkId = null
+        }
+    }
+
+    suspend fun editPages(
+        record: PdfFile,
+        order: List<Int>,
+        rotations: Map<Int, Int>,
+        deleted: Set<Int>
+    ): PdfFile? = withContext(Dispatchers.IO) {
+        guardPdf(null) {
+            val dest = uniqueFile(fileNameFor(record.name, "edited"))
+            PdfTools.edit(pdfFile(record), order, rotations, deleted, dest)
+            register(dest, dest.name)
+        }
+    }
+
+    suspend fun protect(record: PdfFile, password: String): PdfFile? = withContext(Dispatchers.IO) {
+        guardPdf(null) {
+            val dest = uniqueFile(fileNameFor(record.name, "protected"))
+            PdfSecurity.protectPdf(pdfFile(record), dest, password)
+            register(dest, dest.name)
+        }
+    }
+
+    // ---- E-signature + annotations (v1) ----
+
+    /** Adds a sticky-note annotation on [pageIndex]. New file, original kept. */
+    suspend fun addNote(
+        record: PdfFile,
+        pageIndex: Int,
+        text: String,
+        position: PdfAnnotations.AnnotPosition
+    ): PdfFile? = withContext(Dispatchers.IO) {
+        guardPdf(null) {
+            val dest = uniqueFile(fileNameFor(record.name, "annotated"))
+            PdfAnnotations.addStickyNote(pdfFile(record), pageIndex, text, position, dest)
+            register(dest, dest.name)
+        }
+    }
+
+    /**
+     * Stamps a SAVED signature (from the signatures library) on EVERY
+     * page of the PDF. New file, original kept. This is the library flow,
+     * not the removed one-time manual signing (2026-12-08).
+     */
+    suspend fun stampSavedSignature(
+        record: PdfFile,
+        signature: Bitmap,
+        position: PdfAnnotations.AnnotPosition,
+        widthPt: Float = 180f
+    ): PdfFile? = withContext(Dispatchers.IO) {
+        guardPdf(null) {
+            val dest = uniqueFile(fileNameFor(record.name, "signed"))
+            PdfAnnotations.stampAllPages(pdfFile(record), signature, position, widthPt, dest)
+            register(dest, dest.name)
+        }
+    }
+
+    /** Flattens freehand strokes (drawn over the page thumbnail) into [pageIndex]. */
+    suspend fun addDrawing(
+        record: PdfFile,
+        pageIndex: Int,
+        strokes: List<List<Pair<Float, Float>>>,
+        imageW: Float,
+        imageH: Float
+    ): PdfFile? = withContext(Dispatchers.IO) {
+        guardPdf(null) {
+            val dest = uniqueFile(fileNameFor(record.name, "annotated"))
+            PdfAnnotations.addDrawing(pdfFile(record), pageIndex, strokes, imageW, imageH, dest)
+            register(dest, dest.name)
+        }
+    }
+
+    /** Renders a page thumbnail (cached). The cache never recycles
+     *  entries (P0-2), so the returned bitmap stays valid while cached;
+     *  caller must still NOT recycle it — the cache owns it. */
+    suspend fun renderThumbnail(record: PdfFile, pageIndex: Int, dpi: Float = 96f): Bitmap? =
+        withContext(Dispatchers.IO) {
+            val key = record.id to pageIndex
+            synchronized(thumbCache) { thumbCache[key] }?.let { return@withContext it }
+            val bmp = PdfTools.renderPage(pdfFile(record), pageIndex, dpi) ?: return@withContext null
+            synchronized(thumbCache) { thumbCache[key] = bmp }
+            bmp
+        }
+
+    /**
+     * Exports every page of the PDF as a JPG in Downloads/Qirtas.
+     * STREAMING (large-files study + stress test): renders ONE page at
+     * a time via [PdfTools.renderPage], writes it, recycles it — never
+     * the old whole-document bitmap list, which OOMs at ~31 pages
+     * @150 DPI under a 512 MB heap (stress-test badpath mode).
+     * Returns the count (0 when refused / cancelled / empty).
+     */
+    suspend fun exportPagesAsImages(record: PdfFile, dpi: Float = 150f): Int =
+        withContext(Dispatchers.IO) {
+            val file = pdfFile(record)
+            val pageCount = PdfTools.pageCount(file)
+            if (pageCount <= 0) return@withContext 0
+            if (guardRefuses(file.length(), pageCount)) return@withContext 0
+            cancelRequested.set(false)
+            var count = 0
+            try {
+                for (i in 0 until pageCount) {
+                    val bmp = PdfTools.renderPage(file, i, dpi) ?: continue
+                    try {
+                        if (saveImageToDownloads("${record.name}-p${i + 1}.jpg", "image/jpeg") { out ->
+                                bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                            }) count++
+                    } finally {
+                        bmp.recycle()
+                    }
+                    _operation.value = LongOperation(
+                        R.string.operation_exporting_images,
+                        i + 1,
+                        pageCount,
+                        LongOperation.Source.PDF
+                    )
+                    if (cancelRequested.get()) throw OperationCancelledException()
+                }
+            } catch (e: OperationCancelledException) {
+                _notice.value =
+                    getApplication<Application>().getString(R.string.operation_cancelled)
+            } finally {
+                _operation.value = null
+            }
+            count
+        }
+
+    private fun queryDisplayName(
+        resolver: android.content.ContentResolver,
+        uri: Uri
+    ): String? {
+        return try {
+            resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        } catch (e: Exception) {
+            null
+        }
+    }
+}

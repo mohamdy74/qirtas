@@ -1,0 +1,15 @@
+# Gradle / Android build outputs
+.gradle/
+app/build/
+build/
+*.class
+local.properties
+
+# Desktop PDF verification harness: generated outputs + downloaded jars
+# (re-download PdfBox 2.0.31 + commons-logging 1.2 from Maven Central)
+scripts/pdf-verify/out/
+scripts/pdf-verify/libs/
+
+# Keystores / secrets — never commit
+*.keystore
+*.jks

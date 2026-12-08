@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Home-screen scan shortcut (v1): long-press the launcher icon →
+     "Scan" opens the camera directly. The extra qirtas_action=scan is
+     read by MainActivity; the in-app camera FAB is a separate thing. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="scan"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_scan_short"
+        android:shortcutLongLabel="@string/shortcut_scan_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.qirtas.scanner"
+            android:targetClass="com.qirtas.scanner.MainActivity">
+            <extra android:name="qirtas_action" android:value="scan" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>

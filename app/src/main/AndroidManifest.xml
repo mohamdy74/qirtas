@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Qirtas — offline document scanner.
+  INTERNET permission exists for ONE thing only: the in-app update
+  check (Settings → "Check for updates", plus the optional auto-check
+  toggle, OFF by default). The check reads only the public GitHub
+  Releases endpoint and compares version tags — it never uploads any
+  document or data. No account, no analytics, no ads, no telemetry.
+  See UpdateChecker.kt and the privacy note in Settings.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-feature android:name="android.hardware.camera.any" android:required="true" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- INTERNET: update check only (see the header comment above). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Camera audio is never used; no RECORD_AUDIO. -->
+    <!-- No WRITE_EXTERNAL_STORAGE: exports go through MediaStore / share sheet. -->
+
+    <application
+        android:name=".QirtasApp"
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Qirtas">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.Qirtas">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Share-to-Qirtas (v1): receive PDFs/images shared from any app. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <!-- Open with Qirtas (v1, companion to Share-to-Qirtas):
+                 tapping a PDF or image in a file manager offers Qirtas
+                 in the Open-with chooser. content: covers SAF / MediaStore
+                 URIs (what file managers hand out); file: covers legacy
+                 file:// URIs. BROWSABLE lets browsers hand off downloads
+                 too. The app imports a COPY into its own library and
+                 never modifies the original file in place (see
+                 MainActivity's VIEW handling). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:mimeType="application/pdf" />
+                <data android:scheme="file" android:mimeType="application/pdf" />
+                <data android:scheme="content" android:mimeType="image/*" />
+                <data android:scheme="file" android:mimeType="image/*" />
+            </intent-filter>
+            <!-- Home-screen scan shortcut (v1): long-press icon → Scan. -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>

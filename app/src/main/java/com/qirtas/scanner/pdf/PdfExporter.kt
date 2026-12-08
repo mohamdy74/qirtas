@@ -1,0 +1,108 @@
+package com.qirtas.scanner.pdf
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.pdf.PdfDocument
+import java.io.File
+import java.io.FileOutputStream
+
+/**
+ * Watermark-free PDF export, all on-device.
+ *
+ * Two variants:
+ * - Plain PDF: one page image per PDF page.
+ * - Searchable PDF: the same, plus an invisible text layer carrying the OCR
+ *   text so the PDF is searchable. Alignment is approximate (whole-page text
+ *   drawn transparently over the image region); it makes the document
+ *   findable by search, it is not a per-word layout.
+ */
+object PdfExporter {
+
+    private const val PAGE_WIDTH_PT = 595  // A4 @ 72dpi
+    private const val PAGE_HEIGHT_PT = 842
+
+    /**
+     * Page size comes from the bitmap at the given DPI: widthPt =
+     * pixels * 72 / dpi. A 1240x1754 scan at 150 DPI is exactly A4
+     * (595x842pt); the same pixels at 200 DPI make a smaller, sharper
+     * page. The image fills its page (no letterbox — the page aspect
+     * follows the scan). Dimensions are clamped to [72, 2000]pt.
+     */
+    /**
+     * Streaming PDF export (large-files study, rec 2/11 + the known
+     * violation it fixed): decodes ONE page image at a time from
+     * [pageFiles], draws it, recycles it — at most
+     * [MemoryLimits.MAX_FULL_RES_BITMAPS_IN_MEMORY] bitmaps are ever
+     * alive, and in practice exactly one. The old list-based API held
+     * every page bitmap in memory at once (a 200-page export would OOM
+     * exactly like the stress test's badpath mode); it was deleted.
+     * [onProgress] is called after each page (return false to cancel).
+     */
+    fun exportPdfFromFiles(
+        pageFiles: List<File>,
+        outFile: File,
+        ocrTexts: List<String>? = null,
+        dpi: Int = 150,
+        onProgress: com.qirtas.scanner.pdf.ProgressListener? = null
+    ) {
+        val document = PdfDocument()
+        try {
+            pageFiles.forEachIndexed { index, file ->
+                val bitmap = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+                    ?: return@forEachIndexed
+                try {
+                    val wPt = (bitmap.width * 72f / dpi).coerceIn(72f, 2000f).toInt()
+                    val hPt = (bitmap.height * 72f / dpi).coerceIn(72f, 2000f).toInt()
+                    val pageInfo = PdfDocument.PageInfo.Builder(wPt, hPt, index + 1).create()
+                    val page = document.startPage(pageInfo)
+                    drawPageImage(page.canvas, bitmap, wPt, hPt)
+                    if (ocrTexts != null && index < ocrTexts.size) {
+                        drawInvisibleText(page.canvas, ocrTexts[index], wPt, hPt)
+                    }
+                    document.finishPage(page)
+                } finally {
+                    bitmap.recycle()
+                }
+                if (onProgress?.invoke(index + 1, pageFiles.size) == false) {
+                    throw OperationCancelledException()
+                }
+            }
+            FileOutputStream(outFile).use { document.writeTo(it) }
+        } finally {
+            document.close()
+        }
+    }
+
+    private fun drawPageImage(canvas: Canvas, bitmap: Bitmap, pageW: Int, pageH: Int) {
+        val scale = minOf(
+            pageW.toFloat() / bitmap.width,
+            pageH.toFloat() / bitmap.height
+        )
+        val w = (bitmap.width * scale).toInt()
+        val h = (bitmap.height * scale).toInt()
+        val left = (pageW - w) / 2
+        val top = (pageH - h) / 2
+        val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+        canvas.drawBitmap(scaled, left.toFloat(), top.toFloat(), null)
+        if (scaled !== bitmap) scaled.recycle()
+    }
+
+    private fun drawInvisibleText(canvas: Canvas, text: String, pageW: Int, pageH: Int) {
+        if (text.isBlank()) return
+        val paint = Paint().apply {
+            color = Color.TRANSPARENT
+            textSize = 10f
+            alpha = 0
+        }
+        // Transparent text over the page: searchable, invisible.
+        val lines = text.split("\n")
+        var y = 20f
+        for (line in lines) {
+            if (y > pageH - 10) break
+            canvas.drawText(line, 10f, y, paint)
+            y += 12f
+        }
+    }
+}
