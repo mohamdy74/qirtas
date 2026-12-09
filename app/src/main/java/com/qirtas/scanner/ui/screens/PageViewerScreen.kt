@@ -73,10 +73,11 @@ import java.io.File
  * through its onPageClick — see the coordinator handoff below. An empty
  * [order] means "untouched file" (natural 0..n-1 order).
  *
- * Rendering reuses the existing mechanism: [PdfViewModel.renderThumbnail]
+ * Rendering reuses the existing mechanism: the main page via
+ * [PdfViewModel.renderPageForViewer], the strip via [PdfViewModel.renderThumbnail]
  * (same cache + private-copy pattern as the PdfDetailScreen page rows).
  * The main page renders at 150 dpi, strip thumbnails at the default 96 dpi.
- * Rotation is applied to the private copy AFTER the render, so the
+ * Rotation is applied to the viewer bitmap AFTER the render, so the
  * ViewModel's cache stays unrotated and can never go stale: every open
  * re-reads the current params and re-renders. PDF edits (mvp-7): pages in
  * [edited] prefer their edit file over the render, with the same rotation
