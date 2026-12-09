@@ -10,6 +10,7 @@ import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import android.net.Uri
 import android.provider.MediaStore
+import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.OneTimeWorkRequestBuilder
@@ -18,6 +19,7 @@ import androidx.work.WorkManager
 import com.qirtas.scanner.R
 import com.qirtas.scanner.data.DatabaseProvider
 import com.qirtas.scanner.data.PdfFile
+import com.qirtas.scanner.pdf.Bookmark
 import com.qirtas.scanner.pdf.LongOperation
 import com.qirtas.scanner.pdf.MemoryGuard
 import com.qirtas.scanner.pdf.MemoryLimits
@@ -280,6 +282,24 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearThumbnailCache() = thumbCache.evictAll()
+
+    // P0: working edit state for the detail grid and the viewer, keyed by pdfId.
+    // It lives here (in memory), never in a Bundle: order / rotations /
+    // deleted / edited pages / bookmarks can hold 500 entries, which would
+    // exceed the Binder transaction limit if passed through savedStateHandle
+    // or rememberSaveable. The screens read it via pdfEditState(pdfId).
+    class PdfEditState {
+        val order = mutableStateOf<List<Int>>(emptyList())
+        val rotations = mutableStateOf<Map<Int, Int>>(emptyMap())
+        val deleted = mutableStateOf<Set<Int>>(emptySet())
+        val editedPages = mutableStateOf<Map<Int, String>>(emptyMap())
+        val bookmarks = mutableStateOf<List<Bookmark>>(emptyList())
+    }
+
+    private val pdfEditStates = HashMap<String, PdfEditState>()
+
+    fun pdfEditState(pdfId: String): PdfEditState =
+        pdfEditStates.getOrPut(pdfId) { PdfEditState() }
 
     // Native PdfRenderer session: PdfRenderer allows only one open page at a
     // time, so all rendering is serialized by thumbMutex. The session is

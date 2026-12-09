@@ -85,10 +85,10 @@ import java.io.File
  * rotate / delete inside the viewer (that is parity gap 7, a separate batch).
  *
  * Wiring (coordinator): in MainActivity, the PDF_DETAIL route's
- * onPageClick already receives (pdfId, page, order, rotations, deleted)
- * — stash them in the detail entry's savedStateHandle and navigate to
- * "viewer/{pdfId}/{page}"; the VIEWER route reads them back and passes
- * them here. Exact code is in the mvp-7 handoff report.
+ * onPageClick receives (pdfId, page) and navigates to
+ * "viewer/{pdfId}/{page}"; this screen reads the working state
+ * (order / rotations / deleted / edited pages) from the PdfViewModel
+ * by pdfId.
  * Arabic default, full RTL.
  */
 @Composable
@@ -97,15 +97,14 @@ fun PageViewerScreen(
     initialPage: Int = 0,
     onBack: () -> Unit,
     viewModel: PdfViewModel = viewModel(),
-    // Working state from the detail screen (defaults = untouched file).
-    order: List<Int> = emptyList(),
-    rotations: Map<Int, Int> = emptyMap(),
-    deleted: Set<Int> = emptySet(),
-    // PDF-page edits (mvp-7): page index → edit-file path, from the detail screen.
-    edited: Map<Int, String> = emptyMap(),
     // Opens ReviewScreen for one PDF page. Null until the coordinator wires it.
     onEditPage: ((pdfId: String, page: Int) -> Unit)? = null
 ) {
+    val editState = viewModel.pdfEditState(pdfId)
+    val order by editState.order
+    val rotations by editState.rotations
+    val deleted by editState.deleted
+    val edited by editState.editedPages
     var record by remember { mutableStateOf<PdfFile?>(null) }
 
     // Same lookup as PdfDetailScreen: pdfId is the Room id as a string.
