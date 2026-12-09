@@ -73,10 +73,11 @@ import java.io.File
  * through its onPageClick — see the coordinator handoff below. An empty
  * [order] means "untouched file" (natural 0..n-1 order).
  *
- * Rendering reuses the existing mechanism: [PdfViewModel.renderThumbnail]
+ * Rendering reuses the existing mechanism: the main page via
+ * [PdfViewModel.renderPageForViewer], the strip via [PdfViewModel.renderThumbnail]
  * (same cache + private-copy pattern as the PdfDetailScreen page rows).
  * The main page renders at 150 dpi, strip thumbnails at the default 96 dpi.
- * Rotation is applied to the private copy AFTER the render, so the
+ * Rotation is applied to the viewer bitmap AFTER the render, so the
  * ViewModel's cache stays unrotated and can never go stale: every open
  * re-reads the current params and re-renders. PDF edits (mvp-7): pages in
  * [edited] prefer their edit file over the render, with the same rotation
@@ -334,10 +335,10 @@ private fun PageViewerContent(
 }
 
 /**
- * One full-screen page: renders on demand via [PdfViewModel.renderThumbnail]
- * at 150 dpi and keeps a private copy of the cache bitmap (same pattern
- * as the PdfDetailScreen rows — the cache owns its bitmap, the copy is
- * recycled when the page leaves composition). An edited page (mvp-7)
+ * One full-screen page: renders on demand via [PdfViewModel.renderPageForViewer]
+ * at 150 dpi. The viewer owns the returned bitmap, which is never recycled
+ * while displayed (dropping the reference when the page leaves composition
+ * lets the GC reclaim it). An edited page (mvp-7)
  * prefers its edit file (bounded full decode) over the render, with the
  * same rotation applied on top; a missing edit file falls back to the
  * render, never blank.
@@ -363,8 +364,8 @@ private fun ViewerPage(
             else null
         } else null
         val bitmap = editedCopy ?: run {
-            val src = viewModel.renderThumbnail(record, page, dpi = 150f)
-            // The cache bitmap is used unrotated; rotation is applied via graphicsLayer below.
+            val src = viewModel.renderPageForViewer(record, page, dpi = 150f)
+            // The viewer bitmap is used unrotated; rotation is applied via graphicsLayer below.
             src?.takeIf { !it.isRecycled }
         }
         if (bitmap != null) {

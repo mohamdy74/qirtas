@@ -1083,6 +1083,81 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Renders one page for the full-page viewer at the requested [dpi] in
+      * [Bitmap.Config.ARGB_8888], bounded to [PDF_EDIT_MAX_SIDE] on the longest
+       * side so a big page does not OOM the viewer. Unlike [renderThumbnail],
+        * this never downscales to the 400px thumbnail size and never touches
+         * [thumbCache] or the disk thumbnail cache. The caller owns the returned
+          * bitmap - never recycle a displayed bitmap.
+          */
+    suspend fun renderPageForViewer(record: PdfFile, pageIndex: Int, dpi: Float = 150f): Bitmap? {
+        return withContext(Dispatchers.IO) {
+            thumbMutex.withLock {
+                val file = pdfFile(record)
+                val renderer = openThumbRenderer(file)
+                if (renderer != null) {
+                    try {
+                        val page = renderer.openPage(pageIndex)
+                        try {
+                            val width = (page.width * dpi / 72f).toInt().coerceAtLeast(1)
+                            val height = (page.height * dpi / 72f).toInt().coerceAtLeast(1)
+                            val scale = if (maxOf(width, height) > PDF_EDIT_MAX_SIDE) {
+                                PDF_EDIT_MAX_SIDE.toFloat() / maxOf(width, height)
+                            } else {
+                                1f
+                            }
+                            val bitmap = Bitmap.createBitmap(
+                                maxOf(1, (width * scale).toInt()),
+                                maxOf(1, (height * scale).toInt()),
+                                Bitmap.Config.ARGB_8888
+                                )
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            return@withLock bitmap
+                        } finally {
+                            page.close()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+                // Fallback: PdfBox, for files the platform renderer cannot open.
+                val fallback = try {
+                    PdfTools.renderPage(file, pageIndex, dpi)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: OutOfMemoryError) {
+                    null
+                } catch (e: Exception) {
+                    null
+                } ?: return@withLock null
+                val longest = maxOf(fallback.width, fallback.height)
+                if (longest <= PDF_EDIT_MAX_SIDE) return@withLock fallback
+                try {
+                    val scale = PDF_EDIT_MAX_SIDE.toFloat() / longest
+                    val down = Bitmap.createScaledBitmap(
+                        fallback,
+                        (fallback.width * scale).toInt().coerceAtLeast(1),
+                        (fallback.height * scale).toInt().coerceAtLeast(1),
+                        true
+                        )
+                    fallback.recycle()
+                    down
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: OutOfMemoryError) {
+                    fallback.recycle()
+                    null
+                } catch (e: Exception) {
+                    fallback.recycle()
+                    null
+                }
+            }
+        }
+    }
+    
+    /**
      * Renders one page for the editor at [PDF_EDIT_DPI], bounded to
      * [PDF_EDIT_MAX_SIDE] on the longest side (same OOM rule as the
      * scan review: the render is downscaled, never held full-res
