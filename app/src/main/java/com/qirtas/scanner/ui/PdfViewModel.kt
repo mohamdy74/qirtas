@@ -3,6 +3,7 @@ package com.qirtas.scanner.ui
 import android.app.Application
 import android.content.ContentValues
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
@@ -22,19 +23,40 @@ import com.qirtas.scanner.pdf.PdfSecurity
 import com.qirtas.scanner.pdf.PdfTools
 import com.qirtas.scanner.pdf.ProgressListener
 import com.qirtas.scanner.work.LargeOperationWorker
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * One finished PDF-page edit (mvp-7): the PDF's Room id as a string,
+ * the 0-based page index, and the edit JPEG's absolute path. It is a
+ * return-channel value only — the working state itself lives in
+ * PdfDetailScreen (rememberSaveable); this list just carries results
+ * from ReviewScreen back to the detail screen, including edits made
+ * from the viewer (where the savedStateHandle result lands on the
+ * viewer entry instead of the detail entry).
+ */
+data class PdfEditResult(val pdfId: String, val page: Int, val path: String)
 
 /**
  * Phase 1 view model: the PDF toolkit.
@@ -43,6 +65,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * overwritten.
  */
 class PdfViewModel(app: Application) : AndroidViewModel(app) {
+
+    companion object {
+        /** Render DPI for PDF-page editing: A4 renders 1240×1754 px. */
+        const val PDF_EDIT_DPI = 150f
+
+        /** Longest side of any bitmap a PDF edit ever holds (OOM rule). */
+        const val PDF_EDIT_MAX_SIDE = 3000
+    }
 
     private val dao = DatabaseProvider.get(app).dao()
     private val pdfsDir = File(app.filesDir, "pdfs").apply { mkdirs() }
@@ -60,6 +90,27 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query
 
+    /** Files list sort (FilesScreen dropdown). DATE is the manual
+     *  drag-reorder order (DAO: sortOrder DESC, newest first by
+     *  default); NAME / SIZE are view-only sorts on top of it. */
+    enum class PdfSort { DATE, NAME, SIZE }
+
+    private val _sort = MutableStateFlow(PdfSort.DATE)
+    val sort: StateFlow<PdfSort> = _sort
+
+    fun setSort(sort: PdfSort) {
+        _sort.value = sort
+    }
+
+    /** The library list with the current sort applied. */
+    val sortedPdfs: StateFlow<List<PdfFile>> = combine(_pdfs, _sort) { pdfs, sort ->
+        when (sort) {
+            PdfSort.DATE -> pdfs
+            PdfSort.NAME -> pdfs.sortedBy { it.name.lowercase() }
+            PdfSort.SIZE -> pdfs.sortedByDescending { it.sizeBytes }
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     // ---- Long operations: progress + cancel (large-files study, rec 8) ----
     // Any operation that can exceed ~2s reports here (label + page X of
     // Y); MainActivity shows one progress dialog with a working Cancel
@@ -71,6 +122,21 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     /** One-shot human-readable notice (cancelled / refused) for the
      *  screen that started the operation; read it with [consumeNotice]. */
     private val _notice = MutableStateFlow<String?>(null)
+
+    /** PDF-page edit results awaiting pickup by PdfDetailScreen (mvp-7).
+     *  The viewer only peeks (never consumes); the detail screen drains
+     *  its own entries and consumes them, so no edit is ever lost. */
+    private val _pendingPdfEdits = MutableStateFlow<List<PdfEditResult>>(emptyList())
+    val pendingPdfEdits: StateFlow<List<PdfEditResult>> = _pendingPdfEdits
+
+    fun postPdfEditResult(pdfId: String, page: Int, path: String) {
+        _pendingPdfEdits.value = _pendingPdfEdits.value + PdfEditResult(pdfId, page, path)
+    }
+
+    fun consumePdfEdits(results: List<PdfEditResult>) {
+        if (results.isEmpty()) return
+        _pendingPdfEdits.value = _pendingPdfEdits.value - results.toSet()
+    }
 
     fun consumeNotice(): String? {
         val n = _notice.value
@@ -182,14 +248,23 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
      * a requirement. Callers must still never recycle the returned
      * bitmap — the cache owns it.
      */
-    private val thumbCache = object : LinkedHashMap<Pair<Long, Int>, Bitmap>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Long, Int>, Bitmap>): Boolean =
-            size > 32
+    private val thumbCache = object : LinkedHashMap<Triple<Long, Int, Float>, Bitmap>(
+        MemoryLimits.THUMBNAIL_CACHE_MAX_ENTRIES, 0.75f, true
+    ) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Triple<Long, Int, Float>, Bitmap>): Boolean =
+            size > MemoryLimits.THUMBNAIL_CACHE_MAX_ENTRIES
     }
 
     init {
         refresh()
         purgeExpiredTrash()
+        // OOM fix (2026-12-09): drop the thumbnail cache's references
+        // on memory pressure so the bitmaps become GC-able. NEVER
+        // recycle here — a visible card may still be drawing a
+        // cache-owned bitmap (P0-2); dropping the reference is enough.
+        com.qirtas.scanner.diagnostics.MemoryPressure.register {
+            synchronized(thumbCache) { thumbCache.clear() }
+        }
     }
 
     fun refresh() {
@@ -251,7 +326,6 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Imports PDFs picked via SAF. Returns how many were imported. */
     /** Copies a picked URI into [dest]. False when the stream cannot be
      * opened or the copy fails; the partial file is deleted. */
     private fun copyUriToFile(resolver: android.content.ContentResolver, uri: Uri, dest: File): Boolean {
@@ -275,6 +349,7 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         raw.replace(Regex("[^A-Za-z0-9_\\- .\\u0600-\\u06FF]"), "_")
             .ifBlank { "document.pdf" }
 
+    /** Imports PDFs picked via SAF. Returns how many were imported. */
     suspend fun importPdfs(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
         var imported = 0
         val resolver = getApplication<Application>().contentResolver
@@ -336,6 +411,16 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     fun trashPdf(record: PdfFile) {
         viewModelScope.launch(Dispatchers.IO) {
             dao.updatePdfFile(record.copy(deletedAt = System.currentTimeMillis()))
+            refresh()
+        }
+    }
+
+    /** Moves several PDFs to the trash at once (multi-select bar) —
+     *  one refresh for the whole batch, not one per file. */
+    fun trashPdfs(records: List<PdfFile>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            records.forEach { dao.updatePdfFile(it.copy(deletedAt = now)) }
             refresh()
         }
     }
@@ -424,12 +509,12 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Extract images (v1 batch 4) ----
 
     /**
-     * P2-a: the one MediaStore image-write path (Downloads/Qirtas).
+     * P2-a: the one MediaStore image-write path (Pictures/Qirtas).
      * Inserts the row, streams [write] into it, returns true when the
      * row was created (same counting as the two blocks it replaces —
      * both counted on a non-null Uri even if the stream failed to open).
      */
-    private fun saveImageToDownloads(
+    private fun saveImageToPictures(
         displayName: String,
         mime: String,
         write: (OutputStream) -> Unit
@@ -438,7 +523,7 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Qirtas")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Qirtas")
         }
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             ?: return false
@@ -459,7 +544,7 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         var count = 0
         files.forEach { f ->
             val mime = if (f.extension.equals("jpg", ignoreCase = true)) "image/jpeg" else "image/png"
-            if (saveImageToDownloads(f.name, mime) { out ->
+            if (saveImageToPictures(f.name, mime) { out ->
                     f.inputStream().use { input -> input.copyTo(out) }
                 }) count++
             f.delete()
@@ -644,6 +729,70 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Same combined edit as [editPages], but every page with an entry in
+     * [edited] (page index → edit JPEG, see [pdfEditFile]) is replaced
+     * by an image page built from that JPEG instead of importing the
+     * original page — the existing image-page insertion pattern from
+     * PdfTools.compress (PDImageXObject + PDPage + content stream), not
+     * a new one. The original file is never overwritten; a missing edit
+     * file falls back to the untouched page, so a cleared cache degrades
+     * to "edit lost", never to a blank page. The image is fitted inside
+     * the source page's DISPLAYED size (mediaBox, swapped when the
+     * source rotation is 90/270° — the edited bitmap already includes
+     * that rotation), aspect preserved and centred: a crop changes
+     * framing, never stretches; a filter-only edit fills the box
+     * exactly. The working-state rotation is applied to the new image
+     * page exactly as [PdfTools.edit] applies it to an imported page.
+     */
+    suspend fun editPagesWithEdits(
+        record: PdfFile,
+        order: List<Int>,
+        rotations: Map<Int, Int>,
+        deleted: Set<Int>,
+        edited: Map<Int, File>
+    ): PdfFile? = withContext(Dispatchers.IO) {
+        guardPdf(null) {
+            val dest = uniqueFile(fileNameFor(record.name, "edited"))
+            PDDocument.load(pdfFile(record), MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+                require(order.size == doc.numberOfPages) { "order must list every page once" }
+                val keep = order.filter { it !in deleted }
+                require(keep.isNotEmpty()) { "cannot delete every page" }
+                PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { out ->
+                    keep.forEach { index ->
+                        val editFile = edited[index]?.takeIf { it.isFile }
+                        if (editFile != null) {
+                            val src = doc.getPage(index)
+                            val box = src.mediaBox
+                            val rotated = (src.rotation % 180) != 0
+                            val wPt = if (rotated) box.height else box.width
+                            val hPt = if (rotated) box.width else box.height
+                            val image = PDImageXObject.createFromFileByContent(editFile, out)
+                            val page = PDPage(PDRectangle(wPt, hPt))
+                            out.addPage(page)
+                            val scale = minOf(wPt / image.width, hPt / image.height)
+                            val dw = image.width * scale
+                            val dh = image.height * scale
+                            PDPageContentStream(out, page).use { cs ->
+                                cs.drawImage(image, (wPt - dw) / 2f, (hPt - dh) / 2f, dw, dh)
+                            }
+                            val extra = rotations[index] ?: 0
+                            if (extra % 90 == 0 && extra != 0) page.rotation = extra % 360
+                        } else {
+                            val imported = out.importPage(doc.getPage(index))
+                            val extra = rotations[index] ?: 0
+                            if (extra % 90 == 0 && extra != 0) {
+                                imported.rotation = (imported.rotation + extra) % 360
+                            }
+                        }
+                    }
+                    out.save(dest)
+                }
+            }
+            register(dest, dest.name)
+        }
+    }
+
     suspend fun protect(record: PdfFile, password: String): PdfFile? = withContext(Dispatchers.IO) {
         guardPdf(null) {
             val dest = uniqueFile(fileNameFor(record.name, "protected"))
@@ -681,7 +830,11 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     ): PdfFile? = withContext(Dispatchers.IO) {
         guardPdf(null) {
             val dest = uniqueFile(fileNameFor(record.name, "signed"))
-            PdfAnnotations.stampAllPages(pdfFile(record), signature, position, widthPt, dest)
+            try {
+                PdfAnnotations.stampAllPages(pdfFile(record), signature, position, widthPt, dest)
+            } finally {
+                if (!signature.isRecycled) signature.recycle()
+            }
             register(dest, dest.name)
         }
     }
@@ -701,16 +854,136 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Renders a page thumbnail (cached). The cache never recycles
-     *  entries (P0-2), so the returned bitmap stays valid while cached;
-     *  caller must still NOT recycle it — the cache owns it. */
+    /**
+     * Renders a page thumbnail (cached). The cache key includes the
+     *  dpi: a page cached at 96 dpi (Files grid) must not be served
+     *  to a caller asking for 150 dpi (full-screen viewer), and vice
+     *  versa. The cache never recycles entries (P0-2), so the returned
+     *  bitmap stays valid while cached; caller must still NOT recycle
+     *  it — the cache owns it. */
     suspend fun renderThumbnail(record: PdfFile, pageIndex: Int, dpi: Float = 96f): Bitmap? =
         withContext(Dispatchers.IO) {
-            val key = record.id to pageIndex
+            val key = Triple(record.id, pageIndex, dpi)
             synchronized(thumbCache) { thumbCache[key] }?.let { return@withContext it }
             val bmp = PdfTools.renderPage(pdfFile(record), pageIndex, dpi) ?: return@withContext null
             synchronized(thumbCache) { thumbCache[key] = bmp }
             bmp
+        }
+
+    // ---- PDF-page editing (mvp-7) ----
+
+    /** Edit JPEG for one PDF page: cacheDir/pdf-edits/<pdfId>/page_<n>.jpg.
+     *  A file, so it survives rotation and navigation; the detail
+     *  screen's working state holds only this path, never a bitmap. */
+    fun pdfEditFile(pdfId: String, pageIndex: Int): File {
+        val safeId = pdfId.filter { it.isDigit() }.ifBlank { "0" }
+        return File(
+            File(getApplication<Application>().cacheDir, "pdf-edits/$safeId").apply { mkdirs() },
+            "page_$pageIndex.jpg"
+        )
+    }
+
+    /**
+     * Renders one page for the editor at [PDF_EDIT_DPI], bounded to
+     * [PDF_EDIT_MAX_SIDE] on the longest side (same OOM rule as the
+     * scan review: the render is downscaled, never held full-res
+     * alongside the working copies). Caller owns the bitmap.
+     */
+    suspend fun renderPageForEdit(record: PdfFile, pageIndex: Int, dpi: Float = PDF_EDIT_DPI): Bitmap? =
+        withContext(Dispatchers.IO) {
+            val bmp = try {
+                PdfTools.renderPage(pdfFile(record), pageIndex, dpi)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                null
+            } catch (e: Exception) {
+                null
+            } ?: return@withContext null
+            val longest = maxOf(bmp.width, bmp.height)
+            if (longest <= PDF_EDIT_MAX_SIDE) return@withContext bmp
+            try {
+                val scale = PDF_EDIT_MAX_SIDE.toFloat() / longest
+                val down = Bitmap.createScaledBitmap(
+                    (bmp.width * scale).toInt().coerceAtLeast(1),
+                    (bmp.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+                bmp.recycle()
+                down
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                bmp.recycle()
+                null
+            } catch (e: Exception) {
+                bmp.recycle()
+                null
+            }
+        }
+
+    /**
+     * Bounded decode of an edit JPEG (same bounds-first +
+     * power-of-two inSampleSize pattern as ScannerViewModel.loadBitmap,
+     * with the OOM retry). Caller owns the bitmap.
+     */
+    suspend fun decodeBounded(file: File, maxSide: Int = PDF_EDIT_MAX_SIDE): Bitmap? =
+        withContext(Dispatchers.IO) {
+            var attemptMaxSide = maxSide
+            repeat(3) {
+                try {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    val longest = maxOf(bounds.outWidth, bounds.outHeight)
+                    if (longest <= 0) return@withContext null
+                    var sample = 1
+                    while (longest / sample > attemptMaxSide) sample *= 2
+                    return@withContext BitmapFactory.decodeFile(
+                        file.absolutePath,
+                        BitmapFactory.Options().apply { inSampleSize = sample }
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: OutOfMemoryError) {
+                    System.gc()
+                    attemptMaxSide /= 2
+                    if (attemptMaxSide < 256) return@withContext null
+                } catch (e: Exception) {
+                    return@withContext null
+                }
+            }
+            null
+        }
+
+    /**
+     * Writes an edited page bitmap to its edit file (atomic replace:
+     * temp file in the same directory, fsync, rename — a crash
+     * mid-write leaves the previous edit untouched). Returns the file,
+     * or null on failure.
+     */
+    suspend fun savePdfEditBitmap(pdfId: String, pageIndex: Int, bitmap: Bitmap): File? =
+        withContext(Dispatchers.IO) {
+            try {
+                val dest = pdfEditFile(pdfId, pageIndex)
+                val tmp = File(dest.parentFile, "${dest.name}.tmp-${System.currentTimeMillis()}")
+                try {
+                    FileOutputStream(tmp).use { out ->
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                        out.fd.sync()
+                    }
+                    if (!tmp.renameTo(dest)) {
+                        tmp.delete()
+                        null
+                    } else dest
+                } catch (e: Exception) {
+                    tmp.delete()
+                    null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
         }
 
     /**
@@ -733,7 +1006,7 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                 for (i in 0 until pageCount) {
                     val bmp = PdfTools.renderPage(file, i, dpi) ?: continue
                     try {
-                        if (saveImageToDownloads("${record.name}-p${i + 1}.jpg", "image/jpeg") { out ->
+                        if (saveImageToPictures("${record.name}-p${i + 1}.jpg", "image/jpeg") { out ->
                                 bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
                             }) count++
                     } finally {
