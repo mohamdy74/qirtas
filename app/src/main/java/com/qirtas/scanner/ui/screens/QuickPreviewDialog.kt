@@ -43,7 +43,10 @@ fun QuickPreviewDialog(
 ) {
     var thumb by remember { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(record.id) {
-        thumb = viewModel.renderThumbnail(record, 0, dpi = 150f)
+        // OOM fix (2026-12-09): 96 dpi, not 150 — the dialog shows the
+        // page at 220 dp tall, and a 150-dpi entry costs 8.7 MB in the
+        // shared 16-entry thumbnail cache vs 3.6 MB at 96 dpi.
+        thumb = viewModel.renderThumbnail(record, 0)
     }
     val context = LocalContext.current
     val meta = pdfMeta(context, record)

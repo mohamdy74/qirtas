@@ -8,7 +8,10 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,8 +22,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -28,13 +33,17 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -43,15 +52,18 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.qirtas.scanner.R
 import com.qirtas.scanner.scan.BarcodeDetector
 import com.qirtas.scanner.scan.DocumentProcessor
 import com.qirtas.scanner.scan.FilterPipeline
 import com.qirtas.scanner.scan.ScanPreset
+import com.qirtas.scanner.ui.PdfViewModel
 import com.qirtas.scanner.ui.ScannerViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +85,14 @@ private const val BARCODE_DEBOUNCE_MS = 300L
 /** Longest side of the downscaled copy barcode detection runs on (audit F7). */
 private const val BARCODE_MAX_SIDE = 2048
 
+/** Longest side of the small copy live filter thumbnails render from. */
+private const val THUMB_MAX_SIDE = 256
+
+/** Thumbnail regeneration waits this long after the last warp change,
+ *  so corner drags don't queue a render per tick (same pattern as the
+ *  refilter / barcode debounces above). */
+private const val THUMB_DEBOUNCE_MS = 250L
+
 /**
  * Review screen: manual corner adjustment + the full filter pipeline.
  *
@@ -81,13 +101,30 @@ private const val BARCODE_MAX_SIDE = 2048
  * presets (filters-deep-scan.md) with a slider for every stage —
  * brightness, contrast, sharpness, ink strength, shadow removal,
  * white balance — never a fixed hidden value. AUTO explains its choice.
+ *
+ * PDF mode (mvp-7): when [pdfId] is set and [pdfPage] >= 0, the screen
+ * edits one rendered PDF page instead of a scan page — crop (corners +
+ * warp) + the same filter pipeline + live thumbnails, all unchanged.
+ * It never touches scan machinery (no pageById, no saveProcessedBitmap,
+ * no review* ViewModel state): the source is a render from
+ * [PdfViewModel.renderPageForEdit] (or the previous edit file, so
+ * re-editing stacks on the last edit), and Done writes the result to
+ * the per-page edit file and reports it via [onPdfDone]. Existing call
+ * sites (camera review + scanned-page review-edit) pass no PDF params
+ * and behave exactly as before.
  */
 @Composable
 fun ReviewScreen(
-    pageId: String,
+    pageId: String = "",
     onDone: () -> Unit,
-    viewModel: ScannerViewModel = viewModel()
+    viewModel: ScannerViewModel = viewModel(),
+    // PDF-page edit mode (mvp-7). Defaults keep every existing call site working.
+    pdfId: String? = null,
+    pdfPage: Int = -1,
+    pdfViewModel: PdfViewModel = viewModel(),
+    onPdfDone: ((pdfId: String, page: Int, editPath: String) -> Unit)? = null
 ) {
+    val isPdfMode = pdfId != null && pdfPage >= 0
     val scope = rememberCoroutineScope()
     var original by remember { mutableStateOf<Bitmap?>(null) }
     var warpedBase by remember { mutableStateOf<Bitmap?>(null) }
@@ -115,14 +152,46 @@ fun ReviewScreen(
     // base image and cached keyed on that bitmap instance.
     var classificationBase by remember { mutableStateOf<Bitmap?>(null) }
     var cachedDecision by remember { mutableStateOf<FilterPipeline.AutoDecision?>(null) }
+    // Live filter thumbnails (parity gap 9): one small downscaled copy
+    // of the warped page, plus one rendered thumbnail per preset.
+    // The cache is a snapshot map so a fresh set recomposes the row;
+    // bitmaps are recycled on swap and on dispose, never while shown.
+    var thumbBase by remember { mutableStateOf<Bitmap?>(null) }
+    var staleThumbBase by remember { mutableStateOf<Bitmap?>(null) }
+    val thumbCache = remember { mutableStateMapOf<FilterPipeline.FilterPreset, Bitmap>() }
+    DisposableEffect(Unit) {
+        onDispose {
+            thumbCache.values.forEach { if (!it.isRecycled) it.recycle() }
+            thumbCache.clear()
+            listOfNotNull(thumbBase, staleThumbBase).forEach {
+                if (!it.isRecycled) it.recycle()
+            }
+            // OOM fix: the three working bitmaps were never recycled —
+            // they were left for the GC while the next screen allocated.
+            listOfNotNull(original, warpedBase, filtered).forEach {
+                if (!it.isRecycled) it.recycle()
+            }
+        }
+    }
     val context = LocalContext.current
 
+    // PDF mode: source bitmap + load failure. Full-frame corners (see below).
+    var pdfLoadFailed by remember { mutableStateOf(false) }
+
     LaunchedEffect(pageId) {
+        if (isPdfMode) return@LaunchedEffect
         val id = pageId.toLongOrNull() ?: return@LaunchedEffect
         val page = viewModel.pageById(id) ?: return@LaunchedEffect
         docId = page.docId
-        val bmp = withContext(Dispatchers.IO) { viewModel.loadBitmap(viewModel.pageFile(page)) }
-            ?: return@LaunchedEffect
+        // OOM fix: bound the working copy (3000 px longest side). The
+        // old full-res load is ~200 MB on a 50 MP capture, and this
+        // screen holds THREE full-res bitmaps at once (original +
+        // warpedBase + filtered) — 600 MB against a 512 MB heap.
+        // Export still reads the full-res file from disk, so quality
+        // at export is unchanged.
+        val bmp = withContext(Dispatchers.IO) {
+            viewModel.loadBitmap(viewModel.pageFile(page), maxSide = 3000)
+        } ?: return@LaunchedEffect
         original = bmp
         val stored = viewModel.reviewCorners?.takeIf { viewModel.reviewPageId == id }
         if (stored != null && stored.size == 8) {
@@ -144,16 +213,54 @@ fun ReviewScreen(
             )
             viewModel.reviewPageId = id
             viewModel.reviewCorners = corners!!.flatMap { listOf(it.x.toFloat(), it.y.toFloat()) }
+            // Re-edit: the page file already carries the filter from a
+            // previous save (Room page.filter) — reopen on that preset
+            // instead of the Document default, so the editor shows what
+            // was applied. Fresh imports carry their scan preset's filter
+            // here too, so this is consistent for both paths.
+            runCatching { FilterPipeline.FilterPreset.valueOf(page.filter) }.getOrNull()?.let { saved ->
+                preset = saved
+                scanPreset = ScanPreset.values().firstOrNull { it.filter == saved } ?: scanPreset
+            }
             viewModel.reviewScanPreset = scanPreset
             viewModel.reviewPreset = preset
             viewModel.reviewControls = controls
         }
     }
 
+    // PDF mode (mvp-7): the source is a render of the PDF page — or the
+    // previous edit file when one exists, so re-editing stacks on the
+    // last edit instead of discarding it. Full-frame corners: the render
+    // IS the page, so there is nothing to auto-detect; the user drags in
+    // to crop. No scan machinery is touched (no pageById, no review*
+    // ViewModel state, no page.filter). The render is bounded at
+    // PDF_EDIT_MAX_SIDE by renderPageForEdit (same OOM rule as scans);
+    // the three working bitmaps are recycled in onDispose above.
+    LaunchedEffect(pdfId, pdfPage) {
+        if (!isPdfMode) return@LaunchedEffect
+        val id = pdfId!!.toLongOrNull() ?: run { pdfLoadFailed = true; return@LaunchedEffect }
+        val rec = pdfViewModel.pdfs.value.firstOrNull { it.id == id }
+            ?: run { pdfLoadFailed = true; return@LaunchedEffect }
+        val editFile = pdfViewModel.pdfEditFile(pdfId, pdfPage)
+        val bmp = withContext(Dispatchers.IO) {
+            if (editFile.isFile) pdfViewModel.decodeBounded(editFile)
+            else pdfViewModel.renderPageForEdit(rec, pdfPage)
+        } ?: run { pdfLoadFailed = true; return@LaunchedEffect }
+        original = bmp
+        corners = arrayOf(
+            Point(0.0, 0.0),
+            Point(bmp.width.toDouble(), 0.0),
+            Point(bmp.width.toDouble(), bmp.height.toDouble()),
+            Point(0.0, bmp.height.toDouble())
+        )
+    }
+
     // P0-8: keep the ViewModel's copy in sync with every local edit
     // (corner drag, preset tap, slider tick) so the next recreation
     // restores it. Plain vars — no recomposition loop.
+    // Scan mode only: PDF mode keeps no review* state (see above).
     LaunchedEffect(corners, scanPreset, preset, controls) {
+        if (isPdfMode) return@LaunchedEffect
         val c = corners ?: return@LaunchedEffect
         viewModel.reviewCorners = c.flatMap { listOf(it.x.toFloat(), it.y.toFloat()) }
         viewModel.reviewScanPreset = scanPreset
@@ -170,6 +277,8 @@ fun ReviewScreen(
                 DocumentProcessor.warp(bmp, c)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: OutOfMemoryError) {
+                return@launch
             } catch (e: Exception) {
                 return@launch
             }
@@ -201,6 +310,10 @@ fun ReviewScreen(
                 FilterPipeline.apply(base, preset, controls)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: OutOfMemoryError) {
+                // OOM inside the filter pipeline is an Error, not an
+                // Exception — without this it escapes and crashes.
+                return@launch
             } catch (e: Exception) {
                 // Stale job: the base was recycled by a newer warp while
                 // this run was in flight. A newer job will redo it.
@@ -248,6 +361,70 @@ fun ReviewScreen(
     LaunchedEffect(corners) { rewarp() }
     LaunchedEffect(warpedBase, preset, controls) { refilter() }
 
+    // Live filter thumbnails (parity gap 9): one small copy of the
+    // warped page, regenerated when the warp changes, debounced so
+    // corner drags don't queue a render per tick. The old base is kept
+    // until the new thumbnails commit — the in-flight render below may
+    // still be reading it, so it is only recycled after the swap.
+    LaunchedEffect(warpedBase) {
+        val base = warpedBase ?: return@LaunchedEffect
+        delay(THUMB_DEBOUNCE_MS)
+        try {
+            if (base.isRecycled) return@LaunchedEffect
+            val small = withContext(Dispatchers.Default) {
+                val scale = minOf(1f, THUMB_MAX_SIDE.toFloat() / maxOf(base.width, base.height))
+                Bitmap.createScaledBitmap(
+                    base,
+                    (base.width * scale).toInt().coerceAtLeast(1),
+                    (base.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            }
+            staleThumbBase = thumbBase
+            thumbBase = small
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Stale run: the base was recycled by a newer warp while
+            // this copy was in flight. A newer run will redo it.
+        }
+    }
+
+    // Render every preset from the small copy — never a full-res run
+    // per preset. Thumbnails preview the preset with default controls
+    // (sliders fine-tune after the tap); the whole set swaps in on Main
+    // and the previous set is recycled only after the swap, so a
+    // thumbnail is never recycled while on screen.
+    LaunchedEffect(thumbBase) {
+        val small = thumbBase ?: return@LaunchedEffect
+        val rendered = mutableMapOf<FilterPipeline.FilterPreset, Bitmap>()
+        var committed = false
+        try {
+            for (p in FilterPipeline.FilterPreset.values()) {
+                val out = withContext(Dispatchers.Default) {
+                    if (small.isRecycled) null
+                    else FilterPipeline.apply(small, p, FilterPipeline.FilterControls())
+                } ?: continue
+                rendered[p] = out
+            }
+            withContext(Dispatchers.Main) {
+                thumbCache.values.forEach { if (!it.isRecycled) it.recycle() }
+                thumbCache.clear()
+                thumbCache.putAll(rendered)
+                committed = true
+                staleThumbBase?.let { old ->
+                    if (!old.isRecycled) old.recycle()
+                    staleThumbBase = null
+                }
+            }
+        } catch (e: CancellationException) {
+            if (!committed) rendered.values.forEach { if (!it.isRecycled) it.recycle() }
+            throw e
+        } catch (e: Exception) {
+            if (!committed) rendered.values.forEach { if (!it.isRecycled) it.recycle() }
+        }
+    }
+
     // QR/barcode detection on the filtered page (ZXing, offline).
     // Debounced: the LaunchedEffect restarts on every filtered change,
     // so the delay only elapses after the filter settles — not on every
@@ -290,7 +467,14 @@ fun ReviewScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(stringResource(R.string.review_title))
+        Text(
+            if (isPdfMode) stringResource(R.string.pdfedit_title)
+            else stringResource(R.string.review_title)
+        )
+        if (isPdfMode && pdfLoadFailed) {
+            Text(stringResource(R.string.pdf_not_found))
+            Button(onClick = onDone) { Text(stringResource(R.string.back)) }
+        }
         val bmp = original
         if (bmp != null && corners != null) {
             Box(
@@ -418,6 +602,8 @@ fun ReviewScreen(
             if (barcodeStatus.isNotEmpty()) Text(barcodeStatus)
         }
         // One-tap enhance (v1 batch 3) + auto-rotate (v1 batch 3).
+        // PDF mode: enhance only — a rendered PDF page is already
+        // upright, and page rotation lives in the detail working state.
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 // One tap: the AUTO pipeline with the measured defaults —
@@ -425,12 +611,13 @@ fun ReviewScreen(
                 preset = FilterPipeline.FilterPreset.AUTO
                 controls = FilterPipeline.FilterControls()
             }) { Text(stringResource(R.string.enhance_button)) }
+            if (!isPdfMode) {
             Button(onClick = {
                 scope.launch(Dispatchers.IO) {
                     val id = pageId.toLongOrNull() ?: return@launch
                     val page = viewModel.pageById(id) ?: return@launch
                     val degrees = viewModel.autoRotatePage(page)
-                    val rotated = viewModel.loadBitmap(viewModel.pageFile(page))
+                    val rotated = viewModel.loadBitmap(viewModel.pageFile(page), maxSide = 3000)
                     withContext(Dispatchers.Main) {
                         rotateStatus = if (degrees == 0) {
                             context.getString(R.string.rotate_already_upright)
@@ -438,7 +625,9 @@ fun ReviewScreen(
                             context.getString(R.string.rotate_applied, degrees)
                         }
                         if (degrees != 0 && rotated != null) {
+                            val old = original
                             original = rotated
+                            if (old != null && old !== rotated && !old.isRecycled) old.recycle()
                             corners = withContext(Dispatchers.Default) {
                                 DocumentProcessor.detectCorners(rotated)
                             } ?: arrayOf(
@@ -451,6 +640,7 @@ fun ReviewScreen(
                     }
                 }
             }) { Text(stringResource(R.string.auto_rotate_button)) }
+            }
         }
         if (rotateStatus.isNotEmpty()) Text(rotateStatus)
         // Ready presets (v1): filter + export DPI in one tap.
@@ -468,14 +658,53 @@ fun ReviewScreen(
             }
         }
         Text(stringResource(scanPreset.descRes))
-        // Filter presets (own names).
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (p in FilterPipeline.FilterPreset.values()) {
-                FilterChip(
-                    selected = preset == p,
-                    onClick = { preset = p },
-                    label = { Text(stringResource(p.nameRes)) }
-                )
+        // Filter presets (own names) — live thumbnails (parity gap 9):
+        // each card shows the current page with that filter applied,
+        // rendered from the small copy above. Amber border = selected.
+        if (thumbBase != null) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for (p in FilterPipeline.FilterPreset.values()) {
+                    val thumb = thumbCache[p]
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .width(76.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(
+                                width = if (preset == p) 2.dp else 1.dp,
+                                color = if (preset == p) Color(0xFFE9A319) else Color.LightGray,
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .clickable { preset = p }
+                            .padding(4.dp)
+                    ) {
+                        if (thumb != null && !thumb.isRecycled) {
+                            androidx.compose.foundation.Image(
+                                bitmap = thumb.asImageBitmap(),
+                                contentDescription = stringResource(p.nameRes),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(width = 64.dp, height = 88.dp)
+                            )
+                        } else {
+                            // Thumbnail still rendering — hold the card's
+                            // size so the row doesn't jump when it lands.
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 64.dp, height = 88.dp)
+                                    .background(Color.LightGray)
+                            )
+                        }
+                        Text(
+                            stringResource(p.nameRes),
+                            textAlign = TextAlign.Center,
+                            fontSize = 11.sp,
+                            maxLines = 2
+                        )
+                    }
+                }
             }
         }
         if (preset == FilterPipeline.FilterPreset.AUTO && autoReason != null) {
@@ -529,14 +758,57 @@ fun ReviewScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
+                if (isPdfMode) {
+                    // PDF mode: write the edited bitmap (filtered, else
+                    // warped, else the render — Done before the first
+                    // refilter still saves something) to the per-page
+                    // edit file, report it, and leave. No scan page is
+                    // touched and no review* state is cleared (none was set).
+                    scope.launch(Dispatchers.IO) {
+                        val result = filtered ?: warpedBase ?: original ?: return@launch
+                        val file = pdfViewModel.savePdfEditBitmap(pdfId!!, pdfPage, result)
+                        withContext(Dispatchers.Main) {
+                            if (file != null) {
+                                // Backup channel for viewer-origin edits:
+                                // the savedStateHandle result lands on the
+                                // viewer entry when editing from the viewer;
+                                // the detail screen drains this list on
+                                // return, so no edit is ever lost.
+                                pdfViewModel.postPdfEditResult(pdfId, pdfPage, file.absolutePath)
+                                onPdfDone?.invoke(pdfId, pdfPage, file.absolutePath) ?: onDone()
+                            } else {
+                                onDone()
+                            }
+                        }
+                    }
+                    return@Button
+                }
                 scope.launch(Dispatchers.IO) {
                     val id = pageId.toLongOrNull() ?: return@launch
                     val page = viewModel.pageById(id) ?: return@launch
                     filtered?.let { viewModel.saveProcessedBitmap(page, it, preset.name) }
-                    withContext(Dispatchers.Main) { onDone() }
+                    withContext(Dispatchers.Main) {
+                        // The saved file is now the warped + filtered
+                        // image, so the hoisted corners / preset belong
+                        // to the pre-save image — drop them, or a later
+                        // re-edit of this page would re-warp the new
+                        // file with stale coordinates.
+                        viewModel.reviewPageId = null
+                        viewModel.reviewCorners = null
+                        viewModel.reviewScanPreset = ScanPreset.DOCUMENT
+                        viewModel.reviewPreset = ScanPreset.DOCUMENT.filter
+                        viewModel.reviewControls = FilterPipeline.FilterControls()
+                        onDone()
+                    }
                 }
             }) { Text(stringResource(R.string.review_done)) }
-            Button(onClick = onDone) { Text(stringResource(R.string.retake)) }
+            // PDF mode: "Close" (discards the edit) — there is nothing to retake.
+            Button(onClick = onDone) {
+                Text(
+                    if (isPdfMode) stringResource(R.string.ocr_close)
+                    else stringResource(R.string.retake)
+                )
+            }
         }
     }
 }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -26,10 +27,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,10 +66,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.core.content.FileProvider
 import com.qirtas.scanner.R
 import com.qirtas.scanner.data.PdfFile
 import com.qirtas.scanner.pdf.BatchRename
 import com.qirtas.scanner.ui.PdfViewModel
+import com.qirtas.scanner.ui.PdfViewModel.PdfSort
 import com.qirtas.scanner.ui.bidiWrap
 import com.qirtas.scanner.ui.pdfMeta
 import kotlinx.coroutines.launch
@@ -82,10 +90,13 @@ fun FilesScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val pdfs by viewModel.pdfs.collectAsState()
+    val pdfs by viewModel.sortedPdfs.collectAsState()
+    val sort by viewModel.sort.collectAsState()
     val query by viewModel.query.collectAsState()
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var status by remember { mutableStateOf("") }
+    var listView by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
 
     // Shared picker guard (SafeLaunch.kt): shows a message instead of
     // killing the app when a system picker is missing/broken.
@@ -115,6 +126,59 @@ fun FilesScreen(
             val n = viewModel.importPdfs(uris)
             status = context.resources.getQuantityString(R.plurals.imported_count, n, n)
         }
+    }
+
+    /** Shares the selected PDFs via the system chooser (same
+     *  FileProvider pattern as PdfDetailScreen's single-file share). */
+    fun shareSelected(records: List<PdfFile>) {
+        if (records.isEmpty()) return
+        try {
+            val uris = ArrayList(records.map { record ->
+                FileProvider.getUriForFile(
+                    context, "${context.packageName}.fileprovider",
+                    viewModel.pdfFile(record)
+                )
+            })
+            val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "application/pdf"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(
+                Intent.createChooser(intent, context.getString(R.string.share))
+            )
+        } catch (e: Exception) {
+            status = context.getString(R.string.status_share_failed)
+        }
+    }
+
+    /** Drag-to-reorder handlers shared by the grid card and the list
+     *  row — the two call sites were byte-identical copies (audit P2). */
+    fun dragStart(id: Long) {
+        draggingId = id
+        dragOffset = Offset.Zero
+        dragStartRect = positions[id] ?: Rect.Zero
+    }
+    fun dragBy(id: Long, amount: Offset) {
+        dragOffset += amount
+        val finger = dragStartRect.topLeft + dragOffset
+        val target = positions.entries.firstOrNull { (entryId, rect) ->
+            entryId != id && rect.contains(finger)
+        }
+        if (target != null) {
+            val from = ordered.indexOfFirst { it.id == id }
+            val to = ordered.indexOfFirst { it.id == target.key }
+            if (from >= 0 && to >= 0 && from != to) {
+                ordered = ordered.toMutableList().also {
+                    it.add(to, it.removeAt(from))
+                }
+            }
+        }
+    }
+    fun dragEnd() {
+        viewModel.reorderPdfs(ordered.map { it.id })
+        draggingId = null
+        dragOffset = Offset.Zero
     }
 
     Column(
@@ -165,46 +229,168 @@ fun FilesScreen(
                 Text(stringResource(R.string.import_pdf_button))
             }
         }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box {
+                TextButton(onClick = { showSortMenu = true }) {
+                    Icon(Icons.Filled.Sort, contentDescription = null)
+                    Text(
+                        text = when (sort) {
+                            PdfSort.DATE -> stringResource(R.string.files_sort_by_date)
+                            PdfSort.NAME -> stringResource(R.string.files_sort_by_name)
+                            PdfSort.SIZE -> stringResource(R.string.files_sort_by_size)
+                        },
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = showSortMenu,
+                    onDismissRequest = { showSortMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.files_sort_by_date)) },
+                        onClick = { viewModel.setSort(PdfSort.DATE); showSortMenu = false }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.files_sort_by_name)) },
+                        onClick = { viewModel.setSort(PdfSort.NAME); showSortMenu = false }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.files_sort_by_size)) },
+                        onClick = { viewModel.setSort(PdfSort.SIZE); showSortMenu = false }
+                    )
+                }
+            }
+            IconButton(onClick = { listView = !listView }) {
+                Icon(
+                    if (listView) Icons.Filled.GridView else Icons.Filled.List,
+                    contentDescription = stringResource(
+                        if (listView) R.string.files_grid_view else R.string.files_list_view
+                    )
+                )
+            }
+        }
         if (selected.isNotEmpty()) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            val selectedRecords = ordered.filter { it.id in selected }
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 8.dp)
             ) {
-                Button(
-                    onClick = { showRename = true },
-                    modifier = Modifier.weight(1f)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(stringResource(R.string.rename_button))
+                    TextButton(
+                        onClick = { selected = ordered.map { it.id }.toSet() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(stringResource(R.string.files_select_all))
+                    }
+                    TextButton(
+                        onClick = { selected = emptySet() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(stringResource(R.string.files_deselect_all))
+                    }
                 }
-                if (selected.size >= 2) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Button(
+                        onClick = { showRename = true },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(stringResource(R.string.rename_button))
+                    }
+                    if (selected.size >= 2) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    val merged = viewModel.merge(selected.toList())
+                                    if (merged != null) {
+                                        selected = emptySet()
+                                        status = context.getString(R.string.status_merged_saved)
+                                        onPdfClick(merged.id)
+                                    } else {
+                                        viewModel.consumeNotice()?.let { status = it }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                context.resources.getQuantityString(
+                                    R.plurals.merge_count, selected.size, selected.size
+                                )
+                            )
+                        }
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Button(
                         onClick = {
-                            scope.launch {
-                                val merged = viewModel.merge(selected.toList())
-                                if (merged != null) {
-                                    selected = emptySet()
-                                    status = context.getString(R.string.status_merged_saved)
-                                    onPdfClick(merged.id)
-                                } else {
-                                    viewModel.consumeNotice()?.let { status = it }
-                                }
-                            }
+                            viewModel.trashPdfs(selectedRecords)
+                            selected = emptySet()
+                            status = context.getString(R.string.status_moved_to_trash)
                         },
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(
-                            context.resources.getQuantityString(
-                                R.plurals.merge_count, selected.size, selected.size
-                            )
-                        )
+                        Text(stringResource(R.string.files_delete))
+                    }
+                    Button(
+                        onClick = { shareSelected(selectedRecords) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(stringResource(R.string.share))
                     }
                 }
             }
         }
         if (ordered.isEmpty()) {
             Text(stringResource(R.string.empty_pdfs))
+        } else if (listView) {
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                // Fully qualified: the grid's `items` (lazy.grid) is
+                // already imported, and both are named `items`.
+                androidx.compose.foundation.lazy.items(ordered, key = { it.id }) { record ->
+                    FileRow(
+                        record = record,
+                        viewModel = viewModel,
+                        selected = record.id in selected,
+                        onSelectChange = { checked ->
+                            selected = if (checked) selected + record.id
+                            else selected - record.id
+                        },
+                        onDelete = {
+                            viewModel.trashPdf(record)
+                            status = context.getString(R.string.status_moved_to_trash)
+                        },
+                        onClick = { onPdfClick(record.id) },
+                        onLongClick = { previewRecord = record },
+                        isDragging = draggingId == record.id,
+                        dragOffset = if (draggingId == record.id) dragOffset else Offset.Zero,
+                        onPositioned = { rect -> positions[record.id] = rect },
+                        onDragStart = { dragStart(record.id) },
+                        onDrag = { amount -> dragBy(record.id, amount) },
+                        onDragEnd = { dragEnd() }
+                    )
+                }
+            }
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
@@ -231,32 +417,9 @@ fun FilesScreen(
                         isDragging = draggingId == record.id,
                         dragOffset = if (draggingId == record.id) dragOffset else Offset.Zero,
                         onPositioned = { rect -> positions[record.id] = rect },
-                        onDragStart = {
-                            draggingId = record.id
-                            dragOffset = Offset.Zero
-                            dragStartRect = positions[record.id] ?: Rect.Zero
-                        },
-                        onDrag = { amount ->
-                            dragOffset += amount
-                            val finger = dragStartRect.topLeft + dragOffset
-                            val target = positions.entries.firstOrNull { (id, rect) ->
-                                id != record.id && rect.contains(finger)
-                            }
-                            if (target != null) {
-                                val from = ordered.indexOfFirst { it.id == record.id }
-                                val to = ordered.indexOfFirst { it.id == target.key }
-                                if (from >= 0 && to >= 0 && from != to) {
-                                    ordered = ordered.toMutableList().also {
-                                        it.add(to, it.removeAt(from))
-                                    }
-                                }
-                            }
-                        },
-                        onDragEnd = {
-                            viewModel.reorderPdfs(ordered.map { it.id })
-                            draggingId = null
-                            dragOffset = Offset.Zero
-                        }
+                        onDragStart = { dragStart(record.id) },
+                        onDrag = { amount -> dragBy(record.id, amount) },
+                        onDragEnd = { dragEnd() }
                     )
                 }
             }
@@ -447,6 +610,128 @@ private fun FileCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1
+            )
+        }
+    }
+}
+
+/**
+ * List-view row: one file per row — larger thumbnail + name + meta
+ * (same pdfMeta line as the grid card), checkbox, delete, and the
+ * same long-press drag handle for reorder as [FileCard].
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FileRow(
+    record: PdfFile,
+    viewModel: PdfViewModel,
+    selected: Boolean,
+    onSelectChange: (Boolean) -> Unit,
+    onDelete: () -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    isDragging: Boolean,
+    dragOffset: Offset,
+    onPositioned: (Rect) -> Unit,
+    onDragStart: () -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: () -> Unit
+) {
+    var thumb by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(record.id) {
+        thumb = viewModel.renderThumbnail(record, 0)
+    }
+    val context = LocalContext.current
+    val meta = pdfMeta(context, record)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+            .graphicsLayer {
+                translationX = dragOffset.x
+                translationY = dragOffset.y
+                scaleX = if (isDragging) 1.02f else 1f
+                scaleY = if (isDragging) 1.02f else 1f
+                shadowElevation = if (isDragging) 16f else 0f
+            }
+            .onGloballyPositioned { coords ->
+                onPositioned(
+                    Rect(
+                        coords.positionInParent(),
+                        coords.size.toSize()
+                    )
+                )
+            }
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(72.dp, 96.dp)
+                .background(
+                    MaterialTheme.colorScheme.surfaceVariant,
+                    RoundedCornerShape(8.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            thumb?.let {
+                Image(
+                    bitmap = it.asImageBitmap(),
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+        Column(
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 12.dp)
+        ) {
+            Text(
+                text = bidiWrap(record.name),
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1
+            )
+            Text(
+                text = meta,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+        // Drag-to-reorder starts from the handle only, so a long-press
+        // anywhere else on the row opens the quick preview.
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(36.dp)
+                .pointerInput(record.id) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { onDragStart() },
+                        onDragEnd = { onDragEnd() },
+                        onDragCancel = { onDragEnd() },
+                        onDrag = { _, amount -> onDrag(amount) }
+                    )
+                }
+        ) {
+            Icon(
+                Icons.Filled.DragHandle,
+                contentDescription = stringResource(R.string.drag_to_reorder),
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Checkbox(
+            checked = selected,
+            onCheckedChange = onSelectChange,
+            modifier = Modifier.size(36.dp)
+        )
+        IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+            Icon(
+                Icons.Filled.Delete,
+                contentDescription = stringResource(R.string.delete_file)
             )
         }
     }

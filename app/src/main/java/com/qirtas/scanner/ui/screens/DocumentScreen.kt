@@ -7,9 +7,11 @@ import android.graphics.BitmapFactory
 import android.provider.MediaStore
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -37,8 +39,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.qirtas.scanner.R
 import com.qirtas.scanner.SignatureStampManager
@@ -62,6 +68,10 @@ import java.io.File
 fun DocumentScreen(
     docId: String,
     onBack: () -> Unit,
+    // Parity gap 8 (re-edit): the coordinator wires this to navigate
+    // to the Review screen for the pageId. Default keeps existing
+    // call sites compiling.
+    onEditPage: (String) -> Unit = {},
     viewModel: ScannerViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -96,6 +106,19 @@ fun DocumentScreen(
     }
 
     LaunchedEffect(docId) { load() }
+
+    // Re-edit return: reload when the screen resumes so a page saved
+    // from Review shows its new image instead of the stale decoded one.
+    // (load() is an idempotent DB read, so the extra run on first
+    // composition is harmless.)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) load()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     /** OCR text of every page (runs OCR first where it is missing). */
     suspend fun allOcrTexts(): List<String> {
@@ -177,6 +200,20 @@ fun DocumentScreen(
                 }
             }) { Text(stringResource(R.string.tag_add_button)) }
         }
+        // Export actions: 2-column grid, one label line per button.
+        // The old 3-per-Row layout let labels wrap mid-word ("Add to"
+        // "expenses" split over 5 lines) with wildly uneven pill heights.
+        // Each button is weight(1f) + fixed 48.dp, so both columns share
+        // the width and every pill is the same height; the label is
+        // single-line with ellipsis as a safety net. Width check at
+        // 360dp: content 328dp - 8dp gap = 160dp/button, minus 24dp
+        // content padding = ~136dp for text; the longest labels
+        // ("Export text (OCR)", 17 chars; "Add to expenses", 15 chars;
+        // Arabic "قراءة كل الصفحات")
+        // fit at the default 14sp label size, ellipsis only if a font
+        // scale pushes them over. A full-width stack would cost ~168dp
+        // more vertical space above the page list; the grid keeps the
+        // الشبكة الزاهية grid language.
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 scope.launch {
@@ -185,7 +222,7 @@ fun DocumentScreen(
                     status = if (name != null) context.getString(R.string.status_pdf_saved, name)
                     else context.getString(R.string.status_pdf_failed)
                 }
-            }) { Text(stringResource(R.string.export_pdf)) }
+            }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.export_pdf), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             Button(onClick = {
                 scope.launch(Dispatchers.IO) {
                     pages.forEachIndexed { i, p ->
@@ -198,7 +235,7 @@ fun DocumentScreen(
                             val values = ContentValues().apply {
                                 put(MediaStore.MediaColumns.DISPLAY_NAME, "${title}_p${i + 1}.jpg")
                                 put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                                put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Qirtas")
+                                put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Qirtas")
                             }
                             val uri = context.contentResolver.insert(
                                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
@@ -212,7 +249,9 @@ fun DocumentScreen(
                     }
                     withContext(Dispatchers.Main) { status = context.getString(R.string.status_jpg_saved) }
                 }
-            }) { Text(stringResource(R.string.export_jpg)) }
+            }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.export_jpg), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 scope.launch(Dispatchers.IO) {
                     val text = pages.joinToString("\n\n--- page break ---\n\n") { it.ocrText }
@@ -231,13 +270,7 @@ fun DocumentScreen(
                     }
                     withContext(Dispatchers.Main) { status = context.getString(R.string.status_txt_saved) }
                 }
-            }) { Text(stringResource(R.string.export_txt)) }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Chunked OCR (large-files study, rec 10): reads every page
-            // one at a time, saves each page's text immediately, skips
-            // pages already done — re-running resumes instead of
-            // starting over. Progress + cancel in the shared dialog.
+            }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.export_txt), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             Button(onClick = {
                 scope.launch {
                     val id = docId.toLongOrNull() ?: return@launch
@@ -246,8 +279,9 @@ fun DocumentScreen(
                         ?: context.getString(R.string.status_ocr_all_done, n)
                     load()
                 }
-            }) { Text(stringResource(R.string.ocr_all_button)) }
-            // PDF → Word: OCR text into a .docx (v1).
+            }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.ocr_all_button), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 scope.launch(Dispatchers.IO) {
                     val texts = allOcrTexts()
@@ -281,8 +315,7 @@ fun DocumentScreen(
                         status = context.getString(R.string.status_docx_saved, fileName)
                     }
                 }
-            }) { Text(stringResource(R.string.export_docx)) }
-            // Smart receipt: save the parsed expense (v1).
+            }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.export_docx), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             Button(onClick = {
                 scope.launch(Dispatchers.IO) {
                     val id = docId.toLongOrNull() ?: return@launch
@@ -299,7 +332,7 @@ fun DocumentScreen(
                         } else context.getString(R.string.expense_no_amount)
                     }
                 }
-            }) { Text(stringResource(R.string.add_to_expenses)) }
+            }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.add_to_expenses), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
         }
         if (hasSavedSignature) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -340,7 +373,7 @@ fun DocumentScreen(
                     status = context.getString(R.string.status_share_failed)
                 }
             }
-        }) { Text(stringResource(R.string.share_pdf_button)) }
+        }, modifier = Modifier.height(48.dp)) { Text(stringResource(R.string.share_pdf_button), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
         if (status.isNotEmpty()) Text(status)
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(pages, key = { it.id }) { page ->
@@ -381,6 +414,11 @@ fun DocumentScreen(
                                 load()
                             }
                         }) { Text(stringResource(R.string.run_ocr_button)) }
+                        // Parity gap 8 (re-edit): reopen this page in the
+                        // Review screen for re-crop / re-filter.
+                        Button(onClick = { onEditPage(page.id.toString()) }) {
+                            Text(stringResource(R.string.docedit_edit_page))
+                        }
                     }
                     if (page.ocrText.isNotEmpty()) Text(page.ocrText)
                 }

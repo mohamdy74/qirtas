@@ -6,11 +6,13 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -18,19 +20,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
@@ -39,14 +46,15 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +63,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -65,6 +74,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
@@ -85,9 +95,9 @@ import com.qirtas.scanner.pdf.PdfAnnotations
 import com.qirtas.scanner.pdf.PdfPrint
 import com.qirtas.scanner.ui.PdfViewModel
 import com.qirtas.scanner.ui.bidiWrap
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import java.io.File
 
 // P0-8: rememberSaveable savers for the workbench state (Map/Set/List
 // of custom types are not Bundle-saveable by default).
@@ -112,19 +122,57 @@ private val annotPositionSaver = Saver<PdfAnnotations.AnnotPosition, String>(
     save = { it.name },
     restore = { PdfAnnotations.AnnotPosition.valueOf(it) }
 )
+// PDF-page edits (mvp-7): page index → edit-file path ("<page>\u0001<path>").
+private val editedPagesSaver = Saver<Map<Int, String>, List<String>>(
+    save = { it.entries.map { (k, v) -> "$k\u0001$v" } },
+    restore = { list ->
+        list.mapNotNull { s ->
+            val i = s.indexOf('\u0001')
+            if (i < 0) null else s.substring(0, i).toIntOrNull()?.to(s.substring(i + 1))
+        }.toMap()
+    }
+)
 
 /**
  * Detail screen: every tool for one PDF, in plain sections, as ONE
- * LazyColumn (no nested scrolling). Pages reorder by long-press + drag
- * (like CamScanner) AND by the move buttons — both mutate the same
+ * LazyColumn (no nested scrolling). Pages show as a two-column grid;
+ * they reorder by long-press + drag (like CamScanner) AND by the move
+ * buttons in the fixed bottom edit toolbar — both mutate the same
  * working state, saved as ONE new file ("… - edited"). The original
- * file is never overwritten. Arabic default, full RTL.
+ * file is never overwritten. A single tap on a grid page OPENS it in
+ * the full-screen viewer via [onPageClick] (a deleted page: tap only
+ * selects it — deleted pages are excluded from the viewer); long-press
+ * selects a page for the toolbar, long-press + drag reorders. The
+ * viewer receives the working state (order / rotations / deleted)
+ * through [onPageClick] and renders the working-state page, not the
+ * original. Arabic default, full RTL.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PdfDetailScreen(
     pdfId: String,
-    viewModel: PdfViewModel = viewModel()
+    viewModel: PdfViewModel = viewModel(),
+    // Viewer launch: the current record id (annotations write a NEW file,
+    // so the id can differ from the route's pdfId) + the working state,
+    // so the viewer renders the edited page, not the original.
+    // [edited] is the page-edit map (mvp-7) — the viewer prefers the
+    // edit file over the PDF render for those pages.
+    onPageClick: (
+        pdfId: String,
+        page: Int,
+        order: List<Int>,
+        rotations: Map<Int, Int>,
+        deleted: Set<Int>,
+        edited: Map<Int, String>
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    // PDF-page edit (mvp-7): opens ReviewScreen for one PDF page.
+    // Receives the CURRENT record id (as onPageClick does); disabled
+    // by the toolbar for deleted pages. Null until the coordinator wires it.
+    onEditPdfPage: ((pdfId: String, page: Int) -> Unit)? = null,
+    // PDF-edit return channel 1 (mvp-7): this entry's savedStateHandle
+    // (passed by the coordinator); the pdf-review route writes the
+    // pdfedit_* keys here. Null until the coordinator wires it.
+    editResultHandle: SavedStateHandle? = null
 ) {
     val context = LocalContext.current
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
@@ -141,6 +189,13 @@ fun PdfDetailScreen(
     }
     var deleted by rememberSaveable(stateSaver = intSetSaver) {
         mutableStateOf<Set<Int>>(emptySet())
+    }
+    // PDF-page edits (mvp-7): page index → edit JPEG path (never a
+    // bitmap). Deleting an edited page hides it but keeps the entry,
+    // so un-deleting restores the edited version; save substitutes an
+    // image page for each entry (see the Save button below).
+    var editedPages by rememberSaveable(stateSaver = editedPagesSaver) {
+        mutableStateOf<Map<Int, String>>(emptyMap())
     }
 
     var splitRange by rememberSaveable { mutableStateOf("") }
@@ -169,11 +224,15 @@ fun PdfDetailScreen(
     var bmPage by rememberSaveable { mutableStateOf("1") }
 
     // Drag-to-reorder state (rect-containment hit-testing, same pattern
-    // as the Files grid; positions are in the LazyColumn's coordinates).
+    // as the Files grid; positions are in the page grid's coordinates).
     var draggingPage by remember { mutableStateOf<Int?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var dragStartRect by remember { mutableStateOf(Rect.Zero) }
-    val rowPositions = remember { mutableStateMapOf<Int, Rect>() }
+    val cellPositions = remember { mutableStateMapOf<Int, Rect>() }
+
+    // Selected page (tap a grid cell): the fixed bottom edit toolbar
+    // acts on it; a second tap opens the full-screen viewer.
+    var selectedPage by rememberSaveable { mutableStateOf<Int?>(null) }
 
     fun swap(list: List<Int>, a: Int, b: Int): List<Int> {
         val m = list.toMutableList()
@@ -192,29 +251,81 @@ fun PdfDetailScreen(
     // recreated); without this guard it would re-initialise the
     // restored workbench state back to the untouched file.
     var loadedPdfId by rememberSaveable { mutableStateOf<String?>(null) }
+    // The record an annotation just wrote (a NEW file): the viewer and
+    // the grid must keep showing it, even after a device rotation
+    // re-runs the LaunchedEffect below (which would otherwise look the
+    // original route pdfId back up and lose the annotated file).
+    var currentRecordId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(pdfId) {
-        val id = pdfId.toLongOrNull() ?: return@LaunchedEffect
+        val id = currentRecordId ?: pdfId.toLongOrNull() ?: return@LaunchedEffect
         val rec = viewModel.pdfs.value.firstOrNull { it.id == id }
         record = rec
         if (rec != null && loadedPdfId != pdfId) {
             loadedPdfId = pdfId
             order = (0 until rec.pageCount).toList()
             bookmarks = viewModel.bookmarks(rec)
-            // Thumbnails are NOT loaded here: each visible page row loads
-            // its own copy on demand (see the LazyColumn rows below).
+            // Thumbnails are NOT loaded here: each visible grid cell loads
+            // its own copy on demand (see the page grid below).
             // Eagerly rendering every page OOMs on large PDFs; rows keep
             // a private copy of the cache bitmap (the cache never recycles
             // entries since P0-2, but a row still owns its own copy).
         }
     }
 
+    // PDF-edit return (mvp-7), channel 1: savedStateHandle keys written
+    // by the pdf-review route's onPdfDone (same pattern as the viewer
+    // handoff). Consumed after applying, so a rotation never re-applies.
+    val editResultPdfId by remember(editResultHandle) {
+        editResultHandle?.getStateFlow("pdfedit_pdfid", null as String?)
+            ?: MutableStateFlow<String?>(null)
+    }.collectAsState()
+    val editResultPage by remember(editResultHandle) {
+        editResultHandle?.getStateFlow("pdfedit_page", -1)
+            ?: MutableStateFlow(-1)
+    }.collectAsState()
+    val editResultPath by remember(editResultHandle) {
+        editResultHandle?.getStateFlow("pdfedit_path", null as String?)
+            ?: MutableStateFlow<String?>(null)
+    }.collectAsState()
+    LaunchedEffect(editResultPdfId, editResultPage, editResultPath) {
+        val id = editResultPdfId ?: return@LaunchedEffect
+        val page = editResultPage
+        val path = editResultPath ?: return@LaunchedEffect
+        if (id != pdfId && id != currentRecordId?.toString()) return@LaunchedEffect
+        val count = record?.pageCount ?: return@LaunchedEffect
+        if (page !in 0 until count) return@LaunchedEffect
+        if (!File(path).isFile) return@LaunchedEffect
+        editedPages = editedPages + (page to path)
+        editResultHandle?.remove<String>("pdfedit_pdfid")
+        editResultHandle?.remove<Int>("pdfedit_page")
+        editResultHandle?.remove<String>("pdfedit_path")
+    }
+    // Channel 2: the ViewModel pending list — also covers edits made
+    // from the viewer, where the handle result lands on the viewer
+    // entry instead of this one. Both channels apply the same map entry,
+    // so a result arriving on both applies once.
+    val pendingEdits by viewModel.pendingPdfEdits.collectAsState()
+    LaunchedEffect(pendingEdits) {
+        val mine = pendingEdits.filter {
+            (it.pdfId == pdfId || it.pdfId == currentRecordId?.toString()) &&
+                it.page in 0 until (record?.pageCount ?: 0) && File(it.path).isFile
+        }
+        if (mine.isEmpty()) return@LaunchedEffect
+        editedPages = editedPages + mine.associate { it.page to it.path }
+        viewModel.consumePdfEdits(mine)
+    }
+
     val rec = record
     val listState = rememberLazyListState()
+    // Column: the list takes the remaining space and the fixed bottom
+    // edit toolbar sits below it when a grid page is selected.
+    Column(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         state = listState,
         modifier = Modifier
-            .fillMaxSize()
+            .weight(1f)
+            .fillMaxWidth()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -282,135 +393,198 @@ fun PdfDetailScreen(
 
         // Page editing (working state → one saved copy).
         item { Text(stringResource(R.string.pages_section), style = MaterialTheme.typography.titleMedium) }
-        itemsIndexed(order, key = { _, pageIndex -> pageIndex }) { pos, pageIndex ->
-            val isDeleted = pageIndex in deleted
-            val rotation = rotations[pageIndex] ?: 0
-            val isDragging = draggingPage == pageIndex
-            // On-demand thumbnail, owned by this row only: the bitmap
+        item {
+            // Two-column page grid (CamScanner parity, Edit gap 1):
+            // larger thumbnails, one page-number badge per cell.
+            // A fixed-height, non-scrolling LazyVerticalGrid keeps the
+            // lazy composition of the old rows (only visible cells hold
+            // a bitmap) inside this screen's LazyColumn.
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val spacing = 8.dp
+                val cellWidth = (maxWidth - spacing) / 2
+                // A4 portrait ratio + one caption line under each cell.
+                val cellHeight = cellWidth * 1.414f + 32.dp
+                val rows = (order.size + 1) / 2
+                val gridHeight = if (rows == 0) 0.dp
+                else cellHeight * rows + spacing * (rows - 1)
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier.height(gridHeight),
+                    horizontalArrangement = Arrangement.spacedBy(spacing),
+                    verticalArrangement = Arrangement.spacedBy(spacing),
+                    userScrollEnabled = false
+                ) {
+                    itemsIndexed(order, key = { _, pageIndex -> pageIndex }) { _, pageIndex ->
+                        val isDeleted = pageIndex in deleted
+                        val rotation = rotations[pageIndex] ?: 0
+                        val isDragging = draggingPage == pageIndex
+                        val isSelected = selectedPage == pageIndex
+            // On-demand thumbnail, owned by this cell only: the bitmap
             // returned by renderThumbnail belongs to the ViewModel's
-            // 32-entry cache (which never recycles entries since P0-2),
-            // so the row keeps a private copy and recycles it when it leaves
-            // composition. Only visible rows hold a bitmap.
-            var thumb by remember(pageIndex) { mutableStateOf<Bitmap?>(null) }
-            LaunchedEffect(pageIndex) {
-                val src = viewModel.renderThumbnail(rec, pageIndex)
-                val copy = src?.takeIf { !it.isRecycled }
-                    ?.copy(Bitmap.Config.ARGB_8888, false)
+            // 16-entry cache (which never recycles entries since P0-2),
+            // so the cell keeps a private copy and recycles it when it leaves
+            // composition. Only visible cells hold a bitmap.
+            // Live preview: the thumbnail shows the working-state
+            // rotation (rotated bitmap copy; the cache stays unrotated
+            // so it can never go stale).
+            // PDF edit (mvp-7): an edited page prefers its edit file
+            // (bounded decode, 1024 px — a grid cell never needs more)
+            // over the PDF render, with the same rotation applied on top;
+            // a missing edit file falls back to the render, never blank.
+            // The effect keys include the edit path, so returning from
+            // an edit re-renders immediately — no stale render anywhere.
+            val editedPath = editedPages[pageIndex]
+            var thumb by remember(pageIndex, rotation, editedPath) { mutableStateOf<Bitmap?>(null) }
+            LaunchedEffect(pageIndex, rotation, editedPath) {
+                val editedCopy = if (editedPath != null) {
+                    val f = File(editedPath)
+                    if (f.isFile) viewModel.decodeBounded(f, maxSide = 1024)?.rotatedBy(rotation)
+                    else null
+                } else null
+                val copy = editedCopy ?: run {
+                    val src = viewModel.renderThumbnail(rec, pageIndex)
+                    src?.takeIf { !it.isRecycled }
+                        ?.copy(Bitmap.Config.ARGB_8888, false)
+                        ?.rotatedBy(rotation)
+                }
                 if (copy != null) {
                     val old = thumb
                     thumb = copy
                     old?.recycle()
                 }
             }
-            DisposableEffect(pageIndex) {
+            DisposableEffect(pageIndex, rotation, editedPath) {
                 onDispose { thumb?.recycle() }
             }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        translationX = if (isDragging) dragOffset.x else 0f
-                        translationY = if (isDragging) dragOffset.y else 0f
-                        scaleX = if (isDragging) 1.03f else 1f
-                        scaleY = if (isDragging) 1.03f else 1f
-                        shadowElevation = if (isDragging) 12f else 0f
-                    }
-                    .onGloballyPositioned { coords ->
-                        rowPositions[pageIndex] = Rect(
-                            coords.positionInParent(),
-                            coords.size.toSize()
-                        )
-                    }
-                    .pointerInput(pageIndex) {
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = {
-                                draggingPage = pageIndex
-                                dragOffset = Offset.Zero
-                                dragStartRect = rowPositions[pageIndex] ?: Rect.Zero
-                            },
-                            onDragEnd = { draggingPage = null; dragOffset = Offset.Zero },
-                            onDragCancel = { draggingPage = null; dragOffset = Offset.Zero },
-                            onDrag = { _, amount ->
-                                dragOffset += amount
-                                val finger = dragStartRect.topLeft + dragOffset
-                                val target = rowPositions.entries.firstOrNull { (idx, rect) ->
-                                    idx != pageIndex && rect.contains(finger)
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    translationX = if (isDragging) dragOffset.x else 0f
+                                    translationY = if (isDragging) dragOffset.y else 0f
+                                    scaleX = if (isDragging) 1.03f else 1f
+                                    scaleY = if (isDragging) 1.03f else 1f
+                                    shadowElevation = if (isDragging) 12f else 0f
                                 }
-                                if (target != null) {
-                                    val from = order.indexOf(pageIndex)
-                                    val to = order.indexOf(target.key)
-                                    if (from >= 0 && to >= 0 && from != to) {
-                                        order = swap(order, from, to)
+                                .onGloballyPositioned { coords ->
+                                    cellPositions[pageIndex] = Rect(
+                                        coords.positionInParent(),
+                                        coords.size.toSize()
+                                    )
+                                }
+                                .pointerInput(pageIndex) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            // Long-press selects immediately
+                                            // (the toolbar appears on hold):
+                                            // a hold without a drag is a
+                                            // select, a hold + drag reorders.
+                                            // Selecting here, not in onDragEnd,
+                                            // so it never depends on how the
+                                            // release is delivered.
+                                            selectedPage = pageIndex
+                                            draggingPage = pageIndex
+                                            dragOffset = Offset.Zero
+                                            dragStartRect = cellPositions[pageIndex] ?: Rect.Zero
+                                        },
+                                        onDragEnd = { draggingPage = null; dragOffset = Offset.Zero },
+                                        onDragCancel = { draggingPage = null; dragOffset = Offset.Zero },
+                                        onDrag = { _, amount ->
+                                            dragOffset += amount
+                                            val finger = dragStartRect.topLeft + dragOffset
+                                            val target = cellPositions.entries.firstOrNull { (idx, rect) ->
+                                                idx != pageIndex && rect.contains(finger)
+                                            }
+                                            if (target != null) {
+                                                val from = order.indexOf(pageIndex)
+                                                val to = order.indexOf(target.key)
+                                                if (from >= 0 && to >= 0 && from != to) {
+                                                    order = swap(order, from, to)
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                                // Single tap OPENS the page in the
+                                // full-screen viewer (and leaves it
+                                // selected, so the toolbar is there on
+                                // return). A deleted page is excluded
+                                // from the viewer, so tapping it only
+                                // selects it — the toolbar offers Undo.
+                                .clickable {
+                                    selectedPage = pageIndex
+                                    if (pageIndex !in deleted) {
+                                        onPageClick(
+                                            rec.id.toString(), pageIndex,
+                                            order, rotations, deleted, editedPages
+                                        )
                                     }
                                 }
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(0.707f)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .border(
+                                        width = if (isSelected) 2.dp else 0.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary
+                                            else androidx.compose.ui.graphics.Color.Transparent,
+                                        shape = RoundedCornerShape(4.dp)
+                                    )
+                                    .graphicsLayer { alpha = if (isDeleted) 0.45f else 1f }
+                            ) {
+                                thumb?.takeIf { !it.isRecycled }?.let { bmp ->
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = stringResource(R.string.page_label, pageIndex + 1),
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                // Page-number badge (01/02, like the reference).
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(6.dp)
+                                        .background(
+                                            MaterialTheme.colorScheme.primary,
+                                            RoundedCornerShape(4.dp)
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "%02d".format(pageIndex + 1),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                // Drag affordance, top-end.
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                        .background(
+                                            MaterialTheme.colorScheme.surface,
+                                            RoundedCornerShape(4.dp)
+                                        )
+                                        .padding(2.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.DragHandle,
+                                        contentDescription = stringResource(R.string.drag_to_reorder),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
-                        )
-                    }
-            ) {
-                Icon(
-                    Icons.Filled.DragHandle,
-                    contentDescription = stringResource(R.string.drag_to_reorder),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-                thumb?.takeIf { !it.isRecycled }?.let { bmp ->
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = stringResource(R.string.page_label, pageIndex + 1),
-                        modifier = Modifier.size(72.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        stringResource(R.string.page_label, pageIndex + 1) +
-                            if (rotation != 0) " · " + stringResource(R.string.page_rotated, rotation) else "" +
-                            if (isDeleted) " · " + stringResource(R.string.page_deleted) else ""
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        IconButton(
-                            onClick = { movePage(pageIndex, -1) },
-                            enabled = pos > 0,
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                Icons.Filled.ArrowUpward,
-                                contentDescription = stringResource(R.string.move_page_up)
-                            )
-                        }
-                        IconButton(
-                            onClick = { movePage(pageIndex, 1) },
-                            enabled = pos < order.size - 1,
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                Icons.Filled.ArrowDownward,
-                                contentDescription = stringResource(R.string.move_page_down)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                rotations = rotations + (pageIndex to ((rotation + 90) % 360))
-                            },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                Icons.Filled.RotateRight,
-                                contentDescription = stringResource(R.string.rotate_page)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                deleted = if (isDeleted) deleted - pageIndex else deleted + pageIndex
-                            },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                if (isDeleted) Icons.Filled.Undo else Icons.Filled.Delete,
-                                contentDescription = stringResource(
-                                    if (isDeleted) R.string.undo_delete else R.string.delete_page
-                                )
+                            Text(
+                                text = stringResource(R.string.page_label, pageIndex + 1) +
+                                    if (rotation != 0) " · " + stringResource(R.string.page_rotated, rotation) else "" +
+                                    if (isDeleted) " · " + stringResource(R.string.page_deleted) else "" +
+                                    if (editedPath != null) " · " + stringResource(R.string.pdfedit_edited_badge) else "",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1
                             )
                         }
                     }
@@ -418,9 +592,29 @@ fun PdfDetailScreen(
             }
         }
         item {
+            Text(
+                text = stringResource(R.string.live_tap_hint),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        item {
             Button(onClick = {
                 scope.launch {
-                    val edited = viewModel.editPages(rec, order, rotations, deleted)
+                    // PDF edits (mvp-7): pages with a live edit file are
+                    // substituted as image pages; without edits this is
+                    // exactly the old editPages call. The working state
+                    // (including editedPages) stays — the saved file is a
+                    // NEW record, the screen keeps showing this one.
+                    val editedFiles = editedPages.mapNotNull { (page, path) ->
+                        val f = File(path)
+                        if (f.isFile) page to f else null
+                    }.toMap()
+                    val edited = if (editedFiles.isEmpty()) {
+                        viewModel.editPages(rec, order, rotations, deleted)
+                    } else {
+                        viewModel.editPagesWithEdits(rec, order, rotations, deleted, editedFiles)
+                    }
                     status = if (edited != null) context.getString(R.string.status_saved_as, edited.name)
                     else context.getString(R.string.status_nothing_to_save)
                 }
@@ -552,7 +746,7 @@ fun PdfDetailScreen(
         }
 
         // Bookmarks (v1 batch 4): working list, saved as one new file.
-        // Tapping a bookmark jumps to its page in the list above.
+        // Tapping a bookmark scrolls to the page grid above.
         item { Text(stringResource(R.string.bookmarks_section), style = MaterialTheme.typography.titleMedium) }
         if (bookmarks.isEmpty()) {
             item { Text(stringResource(R.string.bookmarks_empty)) }
@@ -564,12 +758,12 @@ fun PdfDetailScreen(
                 ) {
                     TextButton(
                         onClick = {
-                            val pos = order.indexOf(bm.pageIndex)
-                            if (pos >= 0) {
-                                // Page rows start after: title, page count,
-                                // optional status, actions row, section header.
+                            if (bm.pageIndex in order) {
+                                // The page grid is one item, after: title,
+                                // page count, optional status, actions row,
+                                // section header.
                                 val base = 4 + if (status.isNotEmpty()) 1 else 0
-                                scope.launch { listState.animateScrollToItem(base + pos) }
+                                scope.launch { listState.animateScrollToItem(base) }
                             }
                         },
                         modifier = Modifier.weight(1f)
@@ -648,6 +842,98 @@ fun PdfDetailScreen(
         // No bottom "Back" button (DESIGN.md): system Back owns navigation.
     }
 
+    // Fixed bottom edit toolbar (CamScanner parity, Edit gap 1):
+    // acts on the selected grid page; hidden with no selection.
+    val sel = selectedPage
+    if (sel != null) {
+        val selPos = order.indexOf(sel)
+        val selRotation = rotations[sel] ?: 0
+        val selDeleted = sel in deleted
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            tonalElevation = 3.dp,
+            shadowElevation = 8.dp
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.page_label, sel + 1),
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                )
+                IconButton(onClick = {
+                    onPageClick(
+                        rec?.id?.toString() ?: pdfId, sel,
+                        order, rotations, deleted, editedPages
+                    )
+                }) {
+                    Icon(
+                        Icons.Filled.OpenInFull,
+                        contentDescription = stringResource(R.string.detail_open_page)
+                    )
+                }
+                // PDF-page edit (mvp-7): crop + filters in ReviewScreen.
+                // Disabled for deleted pages (un-delete first) and until
+                // the coordinator wires onEditPdfPage.
+                IconButton(
+                    onClick = { onEditPdfPage?.invoke(rec?.id?.toString() ?: pdfId, sel) },
+                    enabled = onEditPdfPage != null && !selDeleted
+                ) {
+                    Icon(
+                        Icons.Filled.Edit,
+                        contentDescription = stringResource(R.string.pdfedit_edit_page)
+                    )
+                }
+                IconButton(
+                    onClick = { movePage(sel, -1) },
+                    enabled = selPos > 0
+                ) {
+                    Icon(
+                        Icons.Filled.ArrowUpward,
+                        contentDescription = stringResource(R.string.move_page_up)
+                    )
+                }
+                IconButton(
+                    onClick = { movePage(sel, 1) },
+                    enabled = selPos >= 0 && selPos < order.size - 1
+                ) {
+                    Icon(
+                        Icons.Filled.ArrowDownward,
+                        contentDescription = stringResource(R.string.move_page_down)
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        rotations = rotations + (sel to ((selRotation + 90) % 360))
+                    }
+                ) {
+                    Icon(
+                        Icons.Filled.RotateRight,
+                        contentDescription = stringResource(R.string.rotate_page)
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        deleted = if (selDeleted) deleted - sel else deleted + sel
+                    }
+                ) {
+                    Icon(
+                        if (selDeleted) Icons.Filled.Undo else Icons.Filled.Delete,
+                        contentDescription = stringResource(
+                            if (selDeleted) R.string.undo_delete else R.string.delete_page
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
     val annotPageIndex = ((annotPage.toIntOrNull() ?: 1).coerceIn(1, order.size.coerceAtLeast(1))) - 1
 
     if (showBookmarkDialog) {
@@ -700,10 +986,19 @@ fun PdfDetailScreen(
             onApply = {
                 showNoteDialog = false
                 scope.launch {
-                    val record = rec ?: return@launch
-                    val out = viewModel.addNote(record, annotPageIndex, noteText, annotPosition)
+                    val src = rec ?: return@launch
+                    val out = viewModel.addNote(src, annotPageIndex, noteText, annotPosition)
                     status = if (out != null) context.getString(R.string.status_saved_as, out.name)
                     else context.getString(R.string.status_annot_failed)
+                    if (out != null) {
+                        // The annotated file becomes the current
+                        // document: grid + viewer now show the
+                        // annotation. Order/rotations/deleted stay valid
+                        // (annotating preserves every page).
+                        record = out
+                        currentRecordId = out.id
+                        bookmarks = viewModel.bookmarks(out)
+                    }
                     noteText = ""
                 }
             },
@@ -744,10 +1039,15 @@ fun PdfDetailScreen(
                 onApply = { strokes, imageW, imageH ->
                     showDrawDialog = false
                     scope.launch {
-                        val record = rec ?: return@launch
-                        val out = viewModel.addDrawing(record, annotPageIndex, strokes, imageW, imageH)
+                        val src = rec ?: return@launch
+                        val out = viewModel.addDrawing(src, annotPageIndex, strokes, imageW, imageH)
                         status = if (out != null) context.getString(R.string.status_saved_as, out.name)
                         else context.getString(R.string.status_annot_failed)
+                        if (out != null) {
+                            record = out
+                            currentRecordId = out.id
+                            bookmarks = viewModel.bookmarks(out)
+                        }
                     }
                 },
                 onDismiss = { showDrawDialog = false }
@@ -759,13 +1059,18 @@ fun PdfDetailScreen(
             onApply = { signature ->
                 showSignatureDialog = false
                 scope.launch {
-                    val record = rec ?: return@launch
+                    val src = rec ?: return@launch
                     val out = viewModel.stampSavedSignature(
-                        record, signature, annotPosition,
+                        src, signature, annotPosition,
                         SignatureStampManager.getWidthPt(context)
                     )
                     status = if (out != null) context.getString(R.string.status_saved_as, out.name)
                     else context.getString(R.string.status_annot_failed)
+                    if (out != null) {
+                        record = out
+                        currentRecordId = out.id
+                        bookmarks = viewModel.bookmarks(out)
+                    }
                 }
             },
             onDismiss = { showSignatureDialog = false }
@@ -889,186 +1194,6 @@ private fun DrawDialog(
                     }
                 },
                 enabled = strokes.isNotEmpty()
-            ) { Text(stringResource(R.string.annotate_apply)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.ocr_close)) }
-        }
-    )
-}
-
-/**
- * Signatures library picker: pick a saved signature (or create a new
- * one inline) and stamp it on every page. Picking also sets the default
- * signature for future exports.
- */
-@Composable
-private fun SignatureLibraryDialog(
-    onApply: (Bitmap) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var entries by remember {
-        mutableStateOf(SignatureStampManager.listSignatures(context))
-    }
-    var bitmaps by remember { mutableStateOf<Map<Long, Bitmap>>(emptyMap()) }
-    var selectedId by rememberSaveable {
-        mutableStateOf(SignatureStampManager.getDefaultId(context))
-    }
-    var confirmDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var renameId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var renameText by rememberSaveable { mutableStateOf("") }
-    var showCreate by rememberSaveable { mutableStateOf(false) }
-    var createMode by rememberSaveable { mutableStateOf(0) } // 0 = draw, 1 = type
-    var createName by rememberSaveable { mutableStateOf("") }
-    var typedText by rememberSaveable { mutableStateOf("") }
-    // P0-8 note: padState (in-progress drawn strokes) is intentionally
-    // NOT saveable — strokes are not Bundle-safe; a rotation during
-    // drawing loses the in-progress strokes only, never a saved signature.
-    val padState = rememberSignaturePadState()
-
-    fun reload() {
-        entries = SignatureStampManager.listSignatures(context)
-        scope.launch(Dispatchers.IO) {
-            val map = entries.mapNotNull { e ->
-                SignatureStampManager.loadSignature(context, e.id)?.let { e.id to it }
-            }.toMap()
-            withContext(Dispatchers.Main) { bitmaps = map }
-        }
-    }
-
-    LaunchedEffect(Unit) { reload() }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.annotate_signature)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (entries.isEmpty()) {
-                    Text(stringResource(R.string.signature_library_empty))
-                }
-                entries.forEach { entry ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { selectedId = entry.id }
-                    ) {
-                        if (renameId == entry.id) {
-                            OutlinedTextField(
-                                value = renameText,
-                                onValueChange = { renameText = it },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = {
-                                SignatureStampManager.renameSignature(context, entry.id, renameText)
-                                renameId = null
-                                reload()
-                            }) { Text(stringResource(R.string.signature_save)) }
-                        } else {
-                            bitmaps[entry.id]?.let { bmp ->
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(64.dp, 32.dp)
-                                )
-                            }
-                            Text(entry.name, modifier = Modifier.weight(1f))
-                            IconButton(onClick = {
-                                renameId = entry.id
-                                renameText = entry.name
-                            }) {
-                                Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.signature_rename))
-                            }
-                            TextButton(onClick = {
-                                if (confirmDeleteId == entry.id) {
-                                    SignatureStampManager.deleteSignature(context, entry.id)
-                                    if (selectedId == entry.id) selectedId = null
-                                    confirmDeleteId = null
-                                    reload()
-                                } else confirmDeleteId = entry.id
-                            }) {
-                                Text(
-                                    stringResource(
-                                        if (confirmDeleteId == entry.id) R.string.signature_delete_confirm
-                                        else R.string.signature_delete
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-                TextButton(onClick = { showCreate = !showCreate }) {
-                    Text(stringResource(R.string.signature_new))
-                }
-                if (showCreate) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = createMode == 0,
-                            onClick = { createMode = 0 },
-                            label = { Text(stringResource(R.string.signature_draw)) }
-                        )
-                        FilterChip(
-                            selected = createMode == 1,
-                            onClick = { createMode = 1 },
-                            label = { Text(stringResource(R.string.signature_type)) }
-                        )
-                    }
-                    if (createMode == 0) {
-                        SignaturePad(state = padState)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = { padState.undo() },
-                                enabled = padState.canUndo
-                            ) { Text(stringResource(R.string.signature_undo)) }
-                        }
-                    } else {
-                        OutlinedTextField(
-                            value = typedText,
-                            onValueChange = { typedText = it },
-                            label = { Text(stringResource(R.string.signature_type_hint)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    OutlinedTextField(
-                        value = createName,
-                        onValueChange = { createName = it },
-                        label = { Text(stringResource(R.string.signature_name_hint)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(onClick = {
-                        val bitmap = if (createMode == 0) padState.toBitmap()
-                        else renderTypedSignature(typedText)
-                        if (bitmap != null) {
-                            val saved = SignatureStampManager.saveSignature(
-                                context, bitmap,
-                                createName.ifBlank { context.getString(R.string.signature_default_name) }
-                            )
-                            selectedId = saved.id
-                            padState.clear()
-                            createName = ""
-                            typedText = ""
-                            showCreate = false
-                            reload()
-                        }
-                    }) { Text(stringResource(R.string.signature_save)) }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val id = selectedId ?: return@TextButton
-                    val bitmap = SignatureStampManager.loadSignature(context, id) ?: return@TextButton
-                    SignatureStampManager.setDefaultId(context, id)
-                    onApply(bitmap)
-                },
-                enabled = selectedId != null
             ) { Text(stringResource(R.string.annotate_apply)) }
         },
         dismissButton = {
