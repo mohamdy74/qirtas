@@ -54,13 +54,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.SavedStateHandle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,8 +93,11 @@ import com.qirtas.scanner.pdf.PdfAnnotations
 import com.qirtas.scanner.pdf.PdfPrint
 import com.qirtas.scanner.ui.PdfViewModel
 import com.qirtas.scanner.ui.bidiWrap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 // P0-8: rememberSaveable savers for the workbench state (Map/Set/List
@@ -226,7 +229,7 @@ fun PdfDetailScreen(
     var draggingPage by remember { mutableStateOf<Int?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var dragStartRect by remember { mutableStateOf(Rect.Zero) }
-    val cellPositions = remember { mutableStateMapOf<Int, Rect>() }
+    val cellPositions = remember { HashMap<Int, Rect>() }
 
     // Selected page (tap a grid cell): the fixed bottom edit toolbar
     // acts on it; a second tap opens the full-screen viewer.
@@ -316,6 +319,26 @@ fun PdfDetailScreen(
 
     val rec = record
     val gridState = rememberLazyGridState()
+    // Prefetch thumbnails just outside the visible window (16 pages
+    // each side) so fast scrolling finds them already in L1/L2.
+    LaunchedEffect(gridState, rec) {
+        val pdf = rec ?: return@LaunchedEffect
+        snapshotFlow { gridState.layoutInfo.visibleItemsInfo }
+            .collect { visible ->
+                val pages = visible.mapNotNull { it.key as? Int }
+                if (pages.isEmpty()) return@collect
+                val first = pages.min()
+                val last = pages.max()
+                withContext(Dispatchers.IO) {
+                    for (page in (first - 16) until first) {
+                        if (page >= 0) viewModel.renderThumbnail(pdf, page)
+                    }
+                    for (page in (last + 1)..(last + 16)) {
+                        if (page < pdf.pageCount) viewModel.renderThumbnail(pdf, page)
+                    }
+                }
+            }
+    }
     // Column: the grid takes the remaining space and the fixed bottom
     // edit toolbar sits below it when a grid page is selected.
     Column(modifier = Modifier.fillMaxSize()) {
@@ -398,41 +421,42 @@ fun PdfDetailScreen(
                         val rotation = rotations[pageIndex] ?: 0
                         val isDragging = draggingPage == pageIndex
                         val isSelected = selectedPage == pageIndex
-            // On-demand thumbnail, owned by this cell only: the bitmap
-            // returned by renderThumbnail belongs to the ViewModel's
-            // 16-entry cache (which never recycles entries since P0-2),
-            // so the cell keeps a private copy and recycles it when it leaves
-            // composition. Only visible cells hold a bitmap.
+            // On-demand thumbnail: the bitmap returned by renderThumbnail
+            // belongs to the ViewModel's byte-bounded LruCache (which never
+            // recycles entries). The cell displays that bitmap directly and,
+            // never recycles it; dropping the reference is enough for the
+            // GC. Only visible cells hold a bitmap.
             // Live preview: the thumbnail shows the working-state
-            // rotation (rotated bitmap copy; the cache stays unrotated
+            // rotation via graphicsLayer (the cache bitmap stays unrotated
             // so it can never go stale).
             // PDF edit (mvp-7): an edited page prefers its edit file
             // (bounded decode, 1024 px — a grid cell never needs more)
-            // over the PDF render, with the same rotation applied on top;
+            // over the PDF render (rotation is applied at display);
             // a missing edit file falls back to the render, never blank.
             // The effect keys include the edit path, so returning from
             // an edit re-renders immediately — no stale render anywhere.
             val editedPath = editedPages[pageIndex]
-            var thumb by remember(pageIndex, rotation, editedPath) { mutableStateOf<Bitmap?>(null) }
+            DisposableEffect(pageIndex) {
+                onDispose { cellPositions.remove(pageIndex) }
+            }
+            var thumb by remember(pageIndex, rotation, editedPath) { mutableStateOf(if (editedPath == null) viewModel.peekThumbnail(rec, pageIndex) else null) }
             LaunchedEffect(pageIndex, rotation, editedPath) {
                 val editedCopy = if (editedPath != null) {
                     val f = File(editedPath)
-                    if (f.isFile) viewModel.decodeBounded(f, maxSide = 1024)?.rotatedBy(rotation)
+                    if (f.isFile) viewModel.decodeBounded(f, maxSide = 1024)
                     else null
                 } else null
-                val copy = editedCopy ?: run {
-                    val src = viewModel.renderThumbnail(rec, pageIndex)
+                val bmp = editedCopy ?: run {
+                    val src = if (thumb == null) viewModel.renderThumbnail(rec, pageIndex) else null
                     src?.takeIf { !it.isRecycled }
-                        ?.copy(Bitmap.Config.ARGB_8888, false)
-                        ?.rotatedBy(rotation)
                 }
-                if (copy != null) {
+                if (bmp != null) {
                     // Never recycle a bitmap Compose may still be
                     // drawing: recycling while a display list holds
                     // it crashes ("Canvas: trying to use a recycled
                     // bitmap"). Dropping the reference is enough;
                     // the GC reclaims the pixels.
-                    thumb = copy
+                    thumb = bmp
                 }
             }
                         Column(
@@ -518,7 +542,7 @@ fun PdfDetailScreen(
                                         bitmap = bmp.asImageBitmap(),
                                         contentDescription = stringResource(R.string.page_label, pageIndex + 1),
                                         contentScale = ContentScale.Fit,
-                                        modifier = Modifier.fillMaxSize()
+                                        modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotation.toFloat() }
                                     )
                                 }
                                 // Page-number badge (01/02, like the reference).
