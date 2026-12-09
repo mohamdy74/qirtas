@@ -45,12 +45,11 @@ fun QuickPreviewDialog(
     var thumb by remember { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(record.id) {
         val src = viewModel.renderThumbnail(record, 0)
-        val copy = src?.takeIf { !it.isRecycled }
-            ?.copy(Bitmap.Config.ARGB_8888, false)
-        if (copy != null) {
+        val bmp = src?.takeIf { !it.isRecycled }
+        if (bmp != null) {
             // Never recycle a displayed bitmap (see PdfDetailScreen):
             // dropping the reference lets the GC reclaim the pixels.
-            thumb = copy
+            thumb = bmp
         }
     }
     val context = LocalContext.current

@@ -231,7 +231,12 @@ private fun PageViewerContent(
     // Keep the current thumbnail visible in the strip.
     val stripState = rememberLazyListState()
     LaunchedEffect(currentPage) {
-        stripState.animateScrollToItem(currentPage)
+        val firstVisible = stripState.firstVisibleItemIndex
+            if (currentPage - firstVisible > 8 || firstVisible - currentPage > 8) {
+                stripState.scrollToItem(currentPage)
+            } else {
+                stripState.animateScrollToItem(currentPage)
+            }
     }
 
     Column(
@@ -310,7 +315,7 @@ private fun PageViewerContent(
                     .background(MaterialTheme.colorScheme.surface)
                     .padding(vertical = 8.dp)
             ) {
-                items(visiblePages.size) { pos ->
+                items(visiblePages.size, key = { visiblePages[it] }) { pos ->
                     val actual = visiblePages[pos]
                     ViewerThumb(
                         page = actual,
@@ -355,21 +360,18 @@ private fun ViewerPage(
     LaunchedEffect(page, rotation, editedPath) {
         val editedCopy = if (editedPath != null) {
             val f = File(editedPath)
-            if (f.isFile) viewModel.decodeBounded(f)?.rotatedBy(rotation)
+            if (f.isFile) viewModel.decodeBounded(f)
             else null
         } else null
-        val copy = editedCopy ?: run {
+        val bitmap = editedCopy ?: run {
             val src = viewModel.renderThumbnail(record, page, dpi = 150f)
-            // Working-state rotation on the private copy (the cache stays
-            // unrotated, so a re-open after a new rotation re-renders fresh).
+            // The cache bitmap is used unrotated; rotation is applied via graphicsLayer below.
             src?.takeIf { !it.isRecycled }
-                ?.copy(Bitmap.Config.ARGB_8888, false)
-                ?.rotatedBy(rotation)
         }
-        if (copy != null) {
+        if (bitmap != null) {
             // Never recycle a displayed bitmap (see PdfDetailScreen):
             // dropping the reference lets the GC reclaim the pixels.
-            bmp = copy
+            bmp = bitmap
         }
     }
 
@@ -396,6 +398,7 @@ private fun ViewerPage(
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
+                        rotationZ = rotation.toFloat()
                         translationX = offset.x
                         translationY = offset.y
                     }
@@ -423,19 +426,17 @@ private fun ViewerThumb(
     LaunchedEffect(page, rotation, editedPath) {
         val editedCopy = if (editedPath != null) {
             val f = File(editedPath)
-            if (f.isFile) viewModel.decodeBounded(f, maxSide = 512)?.rotatedBy(rotation)
+            if (f.isFile) viewModel.decodeBounded(f, maxSide = 512)
             else null
         } else null
-        val copy = editedCopy ?: run {
+        val bitmap = editedCopy ?: run {
             val src = viewModel.renderThumbnail(record, page)
             src?.takeIf { !it.isRecycled }
-                ?.copy(Bitmap.Config.ARGB_8888, false)
-                ?.rotatedBy(rotation)
         }
-        if (copy != null) {
+        if (bitmap != null) {
             // Never recycle a displayed bitmap (see PdfDetailScreen):
             // dropping the reference lets the GC reclaim the pixels.
-            bmp = copy
+            bmp = bitmap
         }
     }
 
@@ -463,7 +464,7 @@ private fun ViewerThumb(
                     bitmap = b.asImageBitmap(),
                     contentDescription = stringResource(R.string.page_label, page + 1),
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotation.toFloat() }
                 )
             }
         }
