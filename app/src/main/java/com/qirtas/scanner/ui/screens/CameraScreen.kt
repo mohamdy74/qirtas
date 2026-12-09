@@ -1,8 +1,12 @@
 package com.qirtas.scanner.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.util.Size
+import android.net.Uri
+import android.provider.Settings
+import androidx.camera.core.AspectRatio
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -14,7 +18,9 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -24,12 +30,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,7 +54,10 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.qirtas.scanner.CameraSettings
 import com.qirtas.scanner.R
@@ -61,8 +74,9 @@ import java.util.concurrent.Executors
 
 /**
  * Camera screen: CameraX preview + capture.
- * Live edge-detection overlay is added in milestone M2 (ImageAnalysis);
- * capture already saves the photo and opens Review for warp + crop.
+ * ImageAnalysis is implemented (edge detection + auto-capture); the
+ * overlay that draws the detected corners is not built yet. Capture
+ * saves the photo and opens Review for warp + crop.
  *
  * Import buttons beside the shutter (like CamScanner, user request
  * 2026-12-08): Import image → gallery picker → images→PDF flow;
@@ -87,28 +101,71 @@ fun CameraScreen(
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    // Rationale popup state: the in-app dialog shows before any system
+    // prompt; a permanent denial switches it to the Settings variant.
+    var showPermissionDialog by remember { mutableStateOf(false) }
+    var permissionPermanentlyDenied by remember { mutableStateOf(false) }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted -> hasPermission = granted }
-
-    LaunchedEffect(Unit) {
-        if (!hasPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
+    ) { granted ->
+        com.qirtas.scanner.diagnostics.Crumbs.mark("camera.permission=$granted")
+        hasPermission = granted
+        if (!granted) {
+            // Denied: if the system will still show its dialog, offer a
+            // retry; if not (permanent denial), switch the popup to the
+            // Settings variant so the user is never stuck on a dead screen.
+            val activity = context as? Activity
+            val showRationale = activity?.let {
+                ActivityCompat.shouldShowRequestPermissionRationale(
+                    it, Manifest.permission.CAMERA
+                )
+            } ?: true
+            permissionPermanentlyDenied = !showRationale
+            showPermissionDialog = true
+        }
     }
 
-    // F10: cap capture resolution at ~12MP (4032×3024). The sensor's
-    // full resolution (50MP+ on modern phones) means a ~200MB bitmap
-    // at every later step (crop, filter, OCR, export) — nothing in the
-    // pipeline needs more than 12MP for an A4 page, and 12MP is also
-    // the study's stress-test image size. setTargetResolution is a
-    // hint CameraX negotiates with the device; the pipeline additionally
-    // bounds every decode with inSampleSize (loadBitmap maxSide).
+    // No auto system prompt: first show the in-app rationale popup; the
+    // system dialog only opens from the user's tap on "Allow camera".
+    LaunchedEffect(hasPermission) {
+        if (!hasPermission) showPermissionDialog = true
+    }
+    // Re-check on resume: the user may have granted the permission in
+    // Settings (via the popup's Settings button) and come back.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasPermission = ContextCompat.checkSelfPermission(
+                    context, Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // F10: prefer a moderate capture resolution (~12MP target). The sensor's full resolution
+    // (50MP+ on modern phones) means a ~200MB bitmap at every later step
+    // (crop, filter, OCR, export) — nothing in the pipeline needs more
+    // than 12MP for an A4 page. A fixed setTargetResolution(4032×3024)
+    // can fail bindToLifecycle on devices that don't offer that size, so
+    // use a 4:3 aspect ratio and let the device pick a supported
+    // resolution; the pipeline additionally bounds every decode with
+    // inSampleSize (loadBitmap maxSide).
     val imageCapture = remember {
         ImageCapture.Builder()
-            .setTargetResolution(Size(4032, 3024))
+            .setTargetAspectRatio(AspectRatio.RATIO_4_3)
             .build()
     }
 
     var status by remember { mutableStateOf("") }
+    // CameraX init/bind failed (see the AndroidView factory below).
+    // Holds the exception detail (class + message), not just a flag.
+    var cameraError by remember { mutableStateOf<String?>(null) }
+
+    // Shared picker guard (SafeLaunch.kt): shows a message instead of
+    // killing the app when a system picker is missing/broken.
+    val safeLaunch = { l: () -> Unit -> context.safeLaunch(l) { status = it } }
 
     // Auto-capture (v1, optional, OFF by default): when enabled, an
     // ImageAnalysis stream watches for a full document quad that is
@@ -199,13 +256,9 @@ fun CameraScreen(
         // Same as the Tools tile: imported images go through Review
         // (crop + filters) before OCR and PDF export.
         scope.launch {
-            val ids = viewModel.importImageUris(uris)
-            if (ids.isEmpty()) {
-                status = context.getString(R.string.status_import_failed)
-                return@launch
-            }
-            viewModel.queueReviews(ids)
-            onReviewFirstPage(viewModel.popNextReview() ?: return@launch)
+            val first = viewModel.importImagesForReview(uris)
+            if (first == null) status = context.getString(R.string.status_import_failed)
+            else onReviewFirstPage(first)
         }
     }
     val filesPicker = rememberLauncherForActivityResult(
@@ -219,27 +272,87 @@ fun CameraScreen(
         }
     }
 
+    // Created once per screen entry and shared by the factory + onRelease:
+    // onRelease unbinds it the moment the screen leaves.
+    val cameraProviderFuture = remember { ProcessCameraProvider.getInstance(context) }
+
     Box(modifier = Modifier.fillMaxSize()) {
         if (hasPermission) {
+            if (cameraError != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.camera_unavailable),
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = cameraError ?: "",
+                            color = Color.White.copy(alpha = 0.7f),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Button(onClick = onClose) { Text(stringResource(R.string.ocr_close)) }
+                    }
+                }
+            } else {
             AndroidView(
                 factory = { ctx ->
                     PreviewView(ctx).also { previewView ->
-                        val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                         cameraProviderFuture.addListener({
-                            val cameraProvider = cameraProviderFuture.get()
-                            val preview = Preview.Builder().build().also {
-                                it.setSurfaceProvider(previewView.surfaceProvider)
+                            try {
+                                val cameraProvider = cameraProviderFuture.get()
+                                if (!cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
+                                    com.qirtas.scanner.diagnostics.Crumbs.mark("camera.NO_BACK_CAMERA")
+                                    cameraError = "No back camera"
+                                    return@addListener
+                                }
+                                val preview = Preview.Builder().build().also {
+                                    it.setSurfaceProvider(previewView.surfaceProvider)
+                                }
+                                cameraProvider.unbindAll()
+                                com.qirtas.scanner.diagnostics.Crumbs.mark("camera.bind.start")
+                                cameraProvider.bindToLifecycle(
+                                    lifecycleOwner,
+                                    CameraSelector.DEFAULT_BACK_CAMERA,
+                                    preview,
+                                    imageCapture,
+                                    analysis
+                                )
+                                com.qirtas.scanner.diagnostics.Crumbs.mark("camera.bind.ok")
+                            } catch (t: Throwable) {
+                                // CameraX init/bind failed on this device
+                                // (no camera, vendor quirk, camera in use):
+                                // show an error, never kill the app. Catches
+                                // Throwable: bind failures can surface as Error.
+                                android.util.Log.e("CameraScreen", "Camera init failed", t)
+                                val detail = "${t::class.java.simpleName}: ${t.message}"
+                                com.qirtas.scanner.diagnostics.Crumbs.mark("camera.bind.THROW $detail")
+                                cameraError = detail
                             }
-                            cameraProvider.unbindAll()
-                            cameraProvider.bindToLifecycle(
-                                lifecycleOwner,
-                                CameraSelector.DEFAULT_BACK_CAMERA,
-                                preview,
-                                imageCapture,
-                                analysis
-                            )
                         }, ContextCompat.getMainExecutor(ctx))
                     }
+                },
+                onRelease = {
+                    // Release the camera NOW: without this the use cases
+                    // stay bound to the Activity after the screen pops,
+                    // and tearing the preview surface down with a live
+                    // camera stalls the back transition for seconds.
+                    cameraProviderFuture.addListener({
+                        try {
+                            cameraProviderFuture.get().unbindAll()
+                        } catch (_: Throwable) {
+                        }
+                    }, ContextCompat.getMainExecutor(context))
+                    analysisExecutor.shutdown()
                 },
                 modifier = Modifier.fillMaxSize()
             )
@@ -278,7 +391,7 @@ fun CameraScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         IconButton(
-                            onClick = { imagesPicker.launch("image/*") },
+                            onClick = { safeLaunch { imagesPicker.launch("image/*") } },
                             modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
@@ -294,16 +407,25 @@ fun CameraScreen(
                             style = MaterialTheme.typography.labelSmall
                         )
                     }
+                    // Shutter: a real camera button — icon only, no text.
+                    // The old "التقاط" label wrapped to two lines inside
+                    // the 72dp circle; an icon can never wrap.
                     Button(
                         onClick = { takePhoto() },
                         shape = CircleShape,
-                        modifier = Modifier.size(72.dp)
+                        modifier = Modifier.size(76.dp),
+                        contentPadding = PaddingValues(0.dp)
                     ) {
-                        Text(stringResource(R.string.capture_button))
+                        Icon(
+                            Icons.Filled.PhotoCamera,
+                            contentDescription = stringResource(R.string.capture_button),
+                            tint = Color.White,
+                            modifier = Modifier.size(36.dp)
+                        )
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         IconButton(
-                            onClick = { filesPicker.launch("application/pdf") },
+                            onClick = { safeLaunch { filesPicker.launch("application/pdf") } },
                             modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
@@ -321,12 +443,64 @@ fun CameraScreen(
                     }
                 }
             }
+            }
         } else {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(stringResource(R.string.camera_permission_needed))
+            // No permission yet: explain first in a native popup, then ask.
+            // The system dialog opens only from the user's tap, and a
+            // permanent denial offers Settings instead of a dead screen.
+            if (showPermissionDialog) {
+                AlertDialog(
+                    onDismissRequest = { onClose() },
+                    title = {
+                        Text(
+                            stringResource(
+                                if (permissionPermanentlyDenied) R.string.camera_permission_denied_title
+                                else R.string.camera_permission_title
+                            )
+                        )
+                    },
+                    text = {
+                        Text(
+                            stringResource(
+                                if (permissionPermanentlyDenied) R.string.camera_permission_denied
+                                else R.string.camera_permission_needed
+                            )
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showPermissionDialog = false
+                            if (permissionPermanentlyDenied) {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", context.packageName, null)
+                                    )
+                                )
+                            } else {
+                                com.qirtas.scanner.diagnostics.Crumbs.mark("camera.permission.request")
+                                permissionLauncher.launch(Manifest.permission.CAMERA)
+                            }
+                        }) {
+                            Text(
+                                stringResource(
+                                    if (permissionPermanentlyDenied) R.string.camera_permission_settings
+                                    else R.string.camera_permission_grant
+                                )
+                            )
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = onClose) { Text(stringResource(R.string.ocr_close)) }
+                    }
+                )
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(stringResource(R.string.camera_permission_needed))
+                }
             }
         }
     }

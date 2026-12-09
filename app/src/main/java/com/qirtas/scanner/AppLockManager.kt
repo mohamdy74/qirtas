@@ -6,15 +6,15 @@ import java.security.MessageDigest
 
 /**
  * Fingerprint / PIN app lock (v1, local only).
- * - PIN: 4–6 digits, stored as a SHA-256 hex hash in private prefs —
+ * - PIN: exactly 4 digits, stored as a SHA-256 hex hash in private prefs —
  *   the PIN itself is never stored.
  * - Fingerprint: Android BiometricPrompt, strong biometrics only; it
  *   only confirms the user is present (no keystore-bound crypto — this
  *   is an app lock, not a vault).
  * - The gate re-checks on every cold start; it does NOT re-lock when
  *   the app merely goes to background (v1 simplification, recorded
- *   in DESIGN.md). Disabling the lock from inside the app does not ask
- *   for the PIN again (same simplification).
+ *   in DESIGN.md). Disabling the lock from inside the app asks for the
+ *   current PIN first (Settings confirms with PinVerifyScreen).
  */
 object AppLockManager {
 
@@ -53,7 +53,7 @@ object AppLockManager {
     }
 
     fun setPin(context: Context, pin: String) {
-        require(pin.length in 4..6 && pin.all { it.isDigit() }) { "PIN must be 4-6 digits" }
+        require(pin.length == 4 && pin.all { it.isDigit() }) { "PIN must be exactly 4 digits" }
         prefs(context).edit().putString(KEY_PIN_HASH, sha256(pin)).apply()
     }
 

@@ -17,6 +17,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -166,13 +167,9 @@ fun PdfHomeScreen(
         // Imported images go through Review (crop + filters) first, like
         // captured photos — filters apply before OCR and PDF export.
         scope.launch {
-            val ids = scannerViewModel.importImageUris(uris)
-            if (ids.isEmpty()) {
-                status = context.getString(R.string.status_import_failed)
-                return@launch
-            }
-            scannerViewModel.queueReviews(ids)
-            onReviewFirstPage(scannerViewModel.popNextReview() ?: return@launch)
+            val first = scannerViewModel.importImagesForReview(uris)
+            if (first == null) status = context.getString(R.string.status_import_failed)
+            else onReviewFirstPage(first)
         }
     }
     val pdfPicker = rememberLauncherForActivityResult(
@@ -219,22 +216,28 @@ fun PdfHomeScreen(
         if (uri != null) runOcrOnUri(uri)
     }
 
+    // Shared picker guard (SafeLaunch.kt): shows a message instead of
+    // killing the app when a system picker is missing/broken.
+    val safeLaunch = { l: () -> Unit -> context.safeLaunch(l) { status = it } }
+
     fun pickSinglePdf(tool: SinglePdfTool) {
         pendingTool = tool
-        singlePdfPicker.launch(arrayOf("application/pdf"))
+        if (!safeLaunch { singlePdfPicker.launch(arrayOf("application/pdf")) }) {
+            pendingTool = null
+        }
     }
 
     val tools = listOf(
         ToolTileData(TileAccent.BLUE, Icons.Filled.PhotoCamera, R.string.tool_scan, R.string.tool_scan_desc, onScanClick),
         ToolTileData(TileAccent.GREEN, Icons.Filled.Image, R.string.import_images, R.string.tool_images_pdf_desc) {
-            imagesPicker.launch("image/*")
+            safeLaunch { imagesPicker.launch("image/*") }
         },
         ToolTileData(TileAccent.VIOLET, Icons.Filled.Collections, R.string.export_images, R.string.tool_pdf_images_desc) {
             pickSinglePdf(SinglePdfTool.EXPORT_IMAGES)
         },
-        ToolTileData(TileAccent.AMBER, Icons.Filled.CallMerge, R.string.merge_selected, R.string.tool_merge_desc) {
+        ToolTileData(TileAccent.AMBER, Icons.Filled.CallMerge, R.string.tool_merge, R.string.tool_merge_desc) {
             pickForMerge = true
-            pdfPicker.launch("application/pdf")
+            safeLaunch { pdfPicker.launch("application/pdf") }
         },
         ToolTileData(TileAccent.CORAL, Icons.Filled.CallSplit, R.string.split_button, R.string.tool_split_desc) {
             pickSinglePdf(SinglePdfTool.SPLIT)
@@ -252,7 +255,7 @@ fun PdfHomeScreen(
             pickSinglePdf(SinglePdfTool.PROTECT)
         },
         ToolTileData(TileAccent.CORAL, Icons.Filled.TextFields, R.string.tool_ocr, R.string.tool_ocr_desc) {
-            ocrPicker.launch(arrayOf("image/*", "application/pdf"))
+            safeLaunch { ocrPicker.launch(arrayOf("image/*", "application/pdf")) }
         }
     )
 
@@ -266,6 +269,7 @@ fun PdfHomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
@@ -333,7 +337,7 @@ fun PdfHomeScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.empty_pdfs))
-                    Button(onClick = { pdfPicker.launch("application/pdf") }) {
+                    Button(onClick = { safeLaunch { pdfPicker.launch("application/pdf") } }) {
                         Text(stringResource(R.string.import_pdf_button))
                     }
                 }
@@ -484,7 +488,7 @@ private fun ToolTile(
         onClick = tool.onClick,
         color = bg,
         shape = RoundedCornerShape(16.dp),
-        modifier = modifier.height(112.dp)
+        modifier = modifier.height(128.dp)
     ) {
         Column(
             modifier = Modifier.padding(12.dp),

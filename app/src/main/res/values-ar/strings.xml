@@ -31,11 +31,16 @@
     <string name="export_txt">تصدير النص (OCR)</string>
     <string name="search_hint">ابحث في المستندات…</string>
     <string name="camera_permission_needed">يلزم إذن الكاميرا لمسح المستندات.</string>
+    <string name="camera_permission_title">إذن الكاميرا</string>
+    <string name="camera_permission_grant">السماح بالكاميرا</string>
+    <string name="camera_permission_denied_title">إذن الكاميرا مقفول</string>
+    <string name="camera_permission_denied">إذن الكاميرا مقفول. افتحه من الإعدادات عشان تقدر تصوّر المستندات.</string>
+    <string name="camera_permission_settings">فتح الإعدادات</string>
+    <string name="camera_unavailable">الكاميرا غير متاحة على هذا الجهاز.</string>
     <!-- Phase 1: PDF toolkit -->
     <string name="import_pdf">استيراد PDF</string>
     <string name="import_images">تحويل الصور إلى PDF</string>
     <string name="search_pdfs">ابحث في ملفات PDF…</string>
-    <string name="merge_selected">دمج %1$d ملفات PDF</string>
     <string name="empty_pdfs">لا توجد ملفات PDF بعد — استورد ملفًا، أو حوّل الصور إلى PDF.</string>
     <string name="share">مشاركة</string>
     <string name="print">طباعة</string>
@@ -53,13 +58,14 @@
     <string name="tool_scan">مسح ضوئي</string>
     <string name="tool_scan_desc">التقاط بالكاميرا</string>
     <string name="tool_images_pdf_desc">حوّل الصور إلى ملف PDF واحد</string>
-    <string name="tool_pdf_images_desc">احفظ كل صفحة كصورة</string>
+    <string name="tool_pdf_images_desc">احفظ الصفحات كصور</string>
+    <string name="tool_merge">دمج ملفات PDF</string>
     <string name="tool_merge_desc">ادمج ملفات PDF في ملف واحد</string>
     <string name="tool_split_desc">أخرج صفحات من ملف PDF</string>
     <string name="tool_compress_desc">صغّر حجم ملف PDF</string>
     <string name="tool_reorder_desc">غيّر ترتيب الصفحات</string>
     <string name="tool_rotate_desc">أدر الصفحات</string>
-    <string name="tool_protect_desc">اقفل ملف PDF بكلمة مرور</string>
+    <string name="tool_protect_desc">اقفل ملف PDF</string>
     <string name="tool_ocr">قراءة النص (OCR)</string>
     <string name="tool_ocr_desc">استخرج النص من الصفحة</string>
     <string name="nav_tools">الأدوات</string>
@@ -75,6 +81,11 @@
     <string name="status_choose_pdf_first">اختر ملف PDF أولًا</string>
     <string name="status_merged_saved">تم حفظ ملف PDF المدمج</string>
     <string name="status_import_failed">فشل الاستيراد</string>
+    <string name="status_no_picker">لا يوجد منتقي ملفات على هذا الجهاز</string>
+    <string name="crash_title">تعطّل التطبيق</string>
+    <string name="crash_message">تم حفظ تقرير عن التعطل الأخير. شاركه حتى يمكن إصلاح المشكلة.</string>
+    <string name="crash_share">مشاركة التقرير</string>
+    <string name="crash_delete">حذف</string>
     <!-- Detail screen -->
     <string name="pdf_not_found">ملف PDF غير موجود</string>
     <string name="back">رجوع</string>
@@ -100,6 +111,7 @@
     <string name="move_page_down">انقل الصفحة لأسفل</string>
     <string name="rotate_page">أدر الصفحة 90°</string>
     <string name="delete_page">احذف الصفحة</string>
+    <string name="signature_undo">تراجع</string>
     <string name="undo_delete">التراجع عن الحذف</string>
     <!-- Settings -->
     <string name="theme_title">المظهر</string>
@@ -226,11 +238,16 @@
     <string name="lock_set_pin_button">تعيين رقم سري</string>
     <string name="settings_backup_title">نسخة احتياطية</string>
     <string name="backup_button">نسخ احتياطي الآن</string>
+    <string name="backup_location_app">مجلد التطبيق (backup)</string>
+    <string name="backup_location_custom">مجلد أختاره بنفسي</string>
+    <string name="backup_choose_folder">اختيار مجلد</string>
+    <string name="backup_folder_chosen">المجلد: %1$s</string>
     <string name="backup_saved">تم حفظ النسخة الاحتياطية: %1$s</string>
     <string name="backup_failed">فشل النسخ الاحتياطي</string>
     <string name="signature_library_title">توقيعاتي</string>
     <string name="signature_stamp_defaults">إعدادات الختم الافتراضية</string>
-    <string name="signature_size_label">حجم التوقيع: %1$d نقطة</string>
+    <string name="signature_size_title">حجم التوقيع</string>
+    <string name="signature_size_value">%1$d نقطة</string>
     <string name="signature_auto_stamp">الختم تلقائياً عند التصدير</string>
     <string name="lock_title">أدخل الرقم السري</string>
     <string name="lock_wrong_pin">رقم سري خاطئ</string>
@@ -239,14 +256,15 @@
     <string name="lock_use_pin">استخدام الرقم السري</string>
     <string name="lock_use_fingerprint">استخدام البصمة</string>
     <string name="lock_biometric_failed">البصمة غير معروفة</string>
-    <string name="lock_set_pin">عيّن رقماً سرياً (4–6 أرقام)</string>
+    <string name="lock_set_pin">عيّن رقماً سرياً من 4 أرقام</string>
     <string name="lock_confirm_pin">أكّد الرقم السري</string>
     <string name="lock_pin_mismatch">الرقمان غير متطابقين</string>
     <string name="lock_forgot_pin">نسيت الرقم السري؟</string>
     <string name="lock_recovery_biometric_title">تحقق من هويتك</string>
     <string name="lock_recovery_biometric_subtitle">استخدم بصمتك لتعيين رقم سري جديد</string>
-    <string name="lock_set_new_pin">عيّن رقماً سرياً جديداً (4–6 أرقام)</string>
+    <string name="lock_set_new_pin">عيّن رقماً سرياً جديداً من 4 أرقام</string>
     <string name="lock_confirm_new_pin">أكّد الرقم السري الجديد</string>
+    <string name="lock_enter_pin_to_disable">أدخل رقمك السري لإيقاف القفل</string>
     <string name="lock_reset_title">إزالة قفل التطبيق؟</string>
     <string name="lock_reset_message">سيؤدي هذا إلى إزالة قفل التطبيق فقط. مستنداتك تبقى على هذا الجهاز.</string>
     <string name="lock_reset_confirm">إزالة القفل</string>

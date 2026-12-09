@@ -21,8 +21,8 @@ android {
         multiDexEnabled = true
 
         // F18: ship arm64-v8a native libs only. OpenCV + ONNX Runtime +
-        // Tesseract bundle a .so per ABI, and the debug APK (~300 MB)
-        // carries all of them. Virtually every Android phone sold in
+        // Tesseract bundle a .so per ABI; the pre-filter debug APK was
+        // ~300 MB with all ABIs (the filter below keeps arm64-v8a only). Virtually every Android phone sold in
         // the last 8 years is arm64; a single-ABI APK is a fraction of
         // the size. (If an x86_64 emulator build is ever needed, build
         // it with -Pabi=x86_64 — this filter is the default, not a wall.)
@@ -98,6 +98,8 @@ dependencies {
     androidTestImplementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.13.1")
+    // Splash screen (Android 12+ API, backported to API 23).
+    implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("androidx.activity:activity-compose:1.9.2")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -109,7 +111,7 @@ dependencies {
     // material-icons-extended, NOT in material-icons-core (verified
     // 2026-12-08 against the core 1.7.0 AAR — it holds only ~30 icons).
     // Removed once when nothing used it; the D8 OOM that motivated the
-    // removal was a 512m heap, now 1024m.
+    // removal was a 512m heap, now 1024m locally (CI overrides -Xmx3g).
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.5")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.5")
@@ -154,9 +156,6 @@ dependencies {
     // rotation and the app going to the background, with progress the
     // UI observes. No network constraint — everything is local.
     implementation("androidx.work:work-runtime-ktx:2.9.0")
-
-    debugImplementation("androidx.compose.ui:ui-tooling")
-    debugImplementation("androidx.compose.ui:ui-test-manifest")
 
     // Unit tests (pure JVM logic: auto-C, white-balance gains, classifier, moiré guard).
     testImplementation("junit:junit:4.13.2")

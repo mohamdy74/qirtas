@@ -252,16 +252,45 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Imports PDFs picked via SAF. Returns how many were imported. */
+    /** Copies a picked URI into [dest]. False when the stream cannot be
+     * opened or the copy fails; the partial file is deleted. */
+    private fun copyUriToFile(resolver: android.content.ContentResolver, uri: Uri, dest: File): Boolean {
+        return try {
+            val input = resolver.openInputStream(uri) ?: return false
+            input.use { source ->
+                dest.outputStream().use { output -> source.copyTo(output) }
+            }
+            dest.isFile && dest.length() > 0L
+        } catch (e: CancellationException) {
+            dest.delete()
+            throw e
+        } catch (e: Exception) {
+            dest.delete()
+            false
+        }
+    }
+
+    /** Strips path-unsafe characters from a picked file name. */
+    private fun sanitizeFileName(raw: String): String =
+        raw.replace(Regex("[^A-Za-z0-9_\\- .\\u0600-\\u06FF]"), "_")
+            .ifBlank { "document.pdf" }
+
     suspend fun importPdfs(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
         var imported = 0
         val resolver = getApplication<Application>().contentResolver
         for (uri in uris) {
-            val displayName = queryDisplayName(resolver, uri) ?: "document.pdf"
+            val displayName = sanitizeFileName(queryDisplayName(resolver, uri) ?: "document.pdf")
             val dest = uniqueFile(displayName)
-            resolver.openInputStream(uri)?.use { input ->
-                dest.outputStream().use { input.copyTo(it) }
+            val copied = try {
+                copyUriToFile(resolver, uri, dest) && PdfTools.pageCount(dest) > 0
+            } catch (e: CancellationException) {
+                dest.delete()
+                throw e
+            } catch (e: Exception) {
+                dest.delete()
+                false
             }
-            if (PdfTools.pageCount(dest) > 0) {
+            if (copied) {
                 register(dest, displayName)
                 imported++
             } else {
@@ -274,12 +303,18 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     /** Imports one PDF picked via SAF. Returns the new record, or null when the file is not a valid PDF. */
     suspend fun importSinglePdf(uri: Uri): PdfFile? = withContext(Dispatchers.IO) {
         val resolver = getApplication<Application>().contentResolver
-        val displayName = queryDisplayName(resolver, uri) ?: "document.pdf"
+        val displayName = sanitizeFileName(queryDisplayName(resolver, uri) ?: "document.pdf")
         val dest = uniqueFile(displayName)
-        resolver.openInputStream(uri)?.use { input ->
-            dest.outputStream().use { input.copyTo(it) }
+        val copied = try {
+            copyUriToFile(resolver, uri, dest) && PdfTools.pageCount(dest) > 0
+        } catch (e: CancellationException) {
+            dest.delete()
+            throw e
+        } catch (e: Exception) {
+            dest.delete()
+            false
         }
-        if (PdfTools.pageCount(dest) > 0) register(dest, displayName)
+        if (copied) register(dest, displayName)
         else { dest.delete(); null }
     }
 

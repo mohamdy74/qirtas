@@ -4,4 +4,7 @@
          UI ink token stays #1D3557; this is the icon field only, so the
          adaptive foreground edge blends with zero seam. -->
     <color name="ic_launcher_background">#083059</color>
+    <!-- Splash background: same as the icon field, so the Q lettermark
+         floats on the splash with no visible icon edge. -->
+    <color name="splash_background">#083059</color>
 </resources>

@@ -85,6 +85,10 @@ fun FilesScreen(
     val query by viewModel.query.collectAsState()
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var status by remember { mutableStateOf("") }
+
+    // Shared picker guard (SafeLaunch.kt): shows a message instead of
+    // killing the app when a system picker is missing/broken.
+    val safeLaunch = { l: () -> Unit -> context.safeLaunch(l) { status = it } }
     var showRename by remember { mutableStateOf(false) }
     var renamePattern by remember { mutableStateOf("") }
     var previewRecord by remember { mutableStateOf<PdfFile?>(null) }
@@ -145,7 +149,7 @@ fun FilesScreen(
             TextButton(onClick = onTrashClick) {
                 Text(stringResource(R.string.trash_button))
             }
-            Button(onClick = { pdfPicker.launch("application/pdf") }) {
+            Button(onClick = { safeLaunch { pdfPicker.launch("application/pdf") } }) {
                 Text(stringResource(R.string.import_pdf_button))
             }
         }

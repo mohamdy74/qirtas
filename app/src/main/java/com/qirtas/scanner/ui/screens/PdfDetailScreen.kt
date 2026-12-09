@@ -37,6 +37,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -247,16 +248,20 @@ fun PdfDetailScreen(
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
-                    val file = viewModel.pdfFile(rec)
-                    val uri = FileProvider.getUriForFile(
-                        context, "${context.packageName}.fileprovider", file
-                    )
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "application/pdf"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    try {
+                        val file = viewModel.pdfFile(rec)
+                        val uri = FileProvider.getUriForFile(
+                            context, "${context.packageName}.fileprovider", file
+                        )
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/pdf"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(intent, context.getString(R.string.share)))
+                    } catch (e: Exception) {
+                        status = context.getString(R.string.status_share_failed)
                     }
-                    context.startActivity(Intent.createChooser(intent, context.getString(R.string.share)))
                 }) { Text(stringResource(R.string.share)) }
                 Button(onClick = {
                     PdfPrint.printPdf(context, viewModel.pdfFile(rec))
@@ -1006,6 +1011,12 @@ private fun SignatureLibraryDialog(
                     }
                     if (createMode == 0) {
                         SignaturePad(state = padState)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { padState.undo() },
+                                enabled = padState.canUndo
+                            ) { Text(stringResource(R.string.signature_undo)) }
+                        }
                     } else {
                         OutlinedTextField(
                             value = typedText,

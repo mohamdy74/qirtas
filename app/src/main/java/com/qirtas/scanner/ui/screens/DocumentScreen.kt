@@ -328,13 +328,17 @@ fun DocumentScreen(
                 val file = listOf("export_${id}_protected.pdf", "export_${id}_stamped.pdf", "export_${id}.pdf")
                     .map { File(context.cacheDir, it) }
                     .firstOrNull { it.exists() } ?: File(context.cacheDir, "export_${id}.pdf")
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "application/pdf"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                try {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/pdf"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(intent, context.getString(R.string.share_pdf_button)))
+                } catch (e: Exception) {
+                    status = context.getString(R.string.status_share_failed)
                 }
-                context.startActivity(Intent.createChooser(intent, context.getString(R.string.share_pdf_button)))
             }
         }) { Text(stringResource(R.string.share_pdf_button)) }
         if (status.isNotEmpty()) Text(status)

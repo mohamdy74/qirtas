@@ -6,8 +6,20 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Folder
@@ -33,12 +45,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import java.io.File
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.qirtas.scanner.diagnostics.DiagnosticFiles
 import com.qirtas.scanner.ui.PdfViewModel
 import com.qirtas.scanner.ui.ScannerViewModel
 import com.qirtas.scanner.ui.screens.CameraScreen
@@ -123,7 +138,13 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Splash (core-splashscreen): install before super.onCreate() so
+        // the ink + Q mark show during cold start instead of a white flash.
+        installSplashScreen()
         super.onCreate(savedInstanceState)
+        // Draw behind the status/navigation bars so the top is paper, not a
+        // black band (the Scaffold still insets content below the bars).
+        enableEdgeToEdge()
         pendingShare.value = extractSharedUris(intent).takeIf { it.isNotEmpty() }
         pendingView.value = extractViewUri(intent)
         ThemeManager.init(applicationContext)
@@ -151,6 +172,34 @@ class MainActivity : FragmentActivity() {
                     if (!unlocked) {
                         LockScreen(onUnlocked = { unlocked = true })
                         return@Surface
+                    }
+                    // Crash report (v0.1.0-mvp-4): if the last run crashed,
+                    // QirtasApp wrote crash.txt — offer it for sharing so
+                    // the exact stack trace reaches the developer. A silent
+                    // death (no crash.txt) is covered by exit_reason.txt,
+                    // Android's own exit reason, recorded at startup, and
+                    // by crumbs.log (pid-stamped breadcrumb trail) showing
+                    // whether the process died and where it stopped.
+                    var crashReport by rememberSaveable { mutableStateOf<String?>(null) }
+                    LaunchedEffect(Unit) {
+                        crashReport = DiagnosticFiles.readCombined(applicationContext)
+                    }
+                    if (crashReport != null) {
+                        CrashReportDialog(
+                            report = crashReport!!,
+                            onShare = {
+                                val share = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "Qirtas crash report")
+                                    putExtra(Intent.EXTRA_TEXT, crashReport)
+                                }
+                                startActivity(Intent.createChooser(share, null))
+                            },
+                            onDelete = {
+                                DiagnosticFiles.deleteAll(applicationContext)
+                                crashReport = null
+                            }
+                        )
                     }
                     val navController = rememberNavController()
                     // Shared with the Review flow: the import pickers queue
@@ -236,7 +285,7 @@ class MainActivity : FragmentActivity() {
                     LaunchedEffect(Unit) {
                         if (!UpdatePrefs.isAutoCheckEnabled(applicationContext)) return@LaunchedEffect
                         val result = withContext(Dispatchers.IO) {
-                            UpdateChecker.check(BuildConfig.VERSION_NAME)
+                            UpdateChecker.check(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
                         }
                         if (result is UpdateChecker.Result.Available) {
                             updateInfo = result.info
@@ -320,10 +369,19 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                     ) { padding ->
+                        // Fast 250ms fades on every transition (the default
+                        // is 700ms fade + scale, which feels sluggish on
+                        // every tab switch and push). Tabs already keep
+                        // state (popUpTo + saveState/restoreState), so a
+                        // switch is instant apart from this fade.
                         NavHost(
                             navController = navController,
                             startDestination = startDestination,
-                            modifier = Modifier.padding(padding)
+                            modifier = Modifier.padding(padding),
+                            enterTransition = { fadeIn(animationSpec = tween(250)) },
+                            exitTransition = { fadeOut(animationSpec = tween(250)) },
+                            popEnterTransition = { fadeIn(animationSpec = tween(250)) },
+                            popExitTransition = { fadeOut(animationSpec = tween(250)) }
                         ) {
                             composable(Routes.TOOLS) {
                                 PdfHomeScreen(
@@ -440,4 +498,36 @@ class MainActivity : FragmentActivity() {
             label = { Text(label) }
         )
     }
+}
+
+/** Crash report dialog: shows the saved stack trace with Share / Delete. */
+@Composable
+private fun CrashReportDialog(
+    report: String,
+    onShare: () -> Unit,
+    onDelete: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDelete,
+        title = { Text(stringResource(R.string.crash_title)) },
+        text = {
+            Column {
+                Text(stringResource(R.string.crash_message))
+                Text(
+                    text = report,
+                    modifier = Modifier
+                        .heightIn(max = 400.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 12.dp),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = onShare) { Text(stringResource(R.string.crash_share)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDelete) { Text(stringResource(R.string.crash_delete)) }
+        }
+    )
 }

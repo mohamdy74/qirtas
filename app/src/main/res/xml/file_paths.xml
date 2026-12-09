@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="shared_images" path="shared/" />
+    <cache-path name="cache_exports" path="." />
     <files-path name="documents" path="documents/" />
+    <files-path name="pdfs" path="pdfs/" />
 </paths>
