@@ -8,8 +8,7 @@
   document or data. No account, no analytics, no ads, no telemetry.
   See UpdateChecker.kt and the privacy note in Settings.
 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-feature android:name="android.hardware.camera.any" android:required="true" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -18,9 +17,27 @@
     <!-- Camera audio is never used; no RECORD_AUDIO. -->
     <!-- No WRITE_EXTERNAL_STORAGE: exports go through MediaStore / share sheet. -->
 
+    <!-- Package visibility (API 30+): these entries document the external
+         intents this app fires (pickers). The launches work without them,
+         but any future handler check (resolveActivity /
+         queryIntentActivities) would return nothing without a matching
+         entry. OPEN_DOCUMENT_TREE (folder picker) needs no handler check
+         and is intentionally not listed. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.GET_CONTENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+    </queries>
+
     <application
         android:name=".QirtasApp"
         android:allowBackup="true"
+        android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
@@ -30,7 +47,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:theme="@style/Theme.Qirtas">
+            android:theme="@style/Theme.Qirtas.Splash">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
