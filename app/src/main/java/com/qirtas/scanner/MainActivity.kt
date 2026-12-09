@@ -7,6 +7,7 @@ import android.os.Bundle
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -41,22 +42,26 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import java.io.File
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.qirtas.scanner.SignatureStampManager
 import com.qirtas.scanner.diagnostics.DiagnosticFiles
+import com.qirtas.scanner.pdf.PdfAnnotations
 import com.qirtas.scanner.ui.PdfViewModel
 import com.qirtas.scanner.ui.ScannerViewModel
 import com.qirtas.scanner.ui.screens.CameraScreen
+import com.qirtas.scanner.ui.screens.DocumentPreviewScreen
 import com.qirtas.scanner.ui.screens.DocumentScreen
 import com.qirtas.scanner.ui.screens.ExpensesScreen
 import com.qirtas.scanner.ui.screens.FilesScreen
@@ -65,15 +70,18 @@ import com.qirtas.scanner.ui.screens.LockScreen
 import com.qirtas.scanner.ui.screens.LongOperationDialog
 import com.qirtas.scanner.ui.screens.PdfDetailScreen
 import com.qirtas.scanner.ui.screens.PdfHomeScreen
+import com.qirtas.scanner.ui.screens.PageViewerScreen
 import com.qirtas.scanner.ui.screens.PickerBypass
 import com.qirtas.scanner.ui.screens.ReviewScreen
 import com.qirtas.scanner.ui.screens.SettingsScreen
+import com.qirtas.scanner.ui.screens.SignatureLibraryDialog
 import com.qirtas.scanner.ui.screens.TrashScreen
 import com.qirtas.scanner.ui.theme.QirtasTheme
 import com.qirtas.scanner.update.UpdateAvailableDialog
 import com.qirtas.scanner.update.UpdateChecker
 import com.qirtas.scanner.update.UpdatePrefs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 object Routes {
@@ -84,8 +92,12 @@ object Routes {
     const val SETTINGS = "settings"
     // Detail + Phase 2 scanner flow (no bottom bar).
     const val PDF_DETAIL = "pdf/{pdfId}"
+    const val PREVIEW = "preview/{pdfId}"
+    const val VIEWER = "viewer/{pdfId}/{page}"
     const val CAMERA = "camera"
     const val REVIEW = "review/{pageId}"
+    const val REVIEW_EDIT = "review-edit/{pageId}"
+    const val PDF_REVIEW = "pdf-review/{pdfId}/{page}"
     const val DOCUMENT = "document/{docId}"
     const val EXPENSES = "expenses"
     const val TRASH = "trash"
@@ -406,7 +418,7 @@ class MainActivity : FragmentActivity() {
                             composable(Routes.TOOLS) {
                                 PdfHomeScreen(
                                     onPdfClick = { pdfId ->
-                                        navController.navigate("pdf/$pdfId")
+                                        navController.navigate("preview/$pdfId")
                                     },
                                     onScanClick = { navController.navigate(Routes.CAMERA) },
                                     onViewAllFiles = { navController.navigate(Routes.FILES) },
@@ -418,7 +430,7 @@ class MainActivity : FragmentActivity() {
                             composable(Routes.FILES) {
                                 FilesScreen(
                                     onPdfClick = { pdfId ->
-                                        navController.navigate("pdf/$pdfId")
+                                        navController.navigate("preview/$pdfId")
                                     },
                                     onTrashClick = { navController.navigate(Routes.TRASH) }
                                 )
@@ -436,8 +448,128 @@ class MainActivity : FragmentActivity() {
                                 SettingsScreen()
                             }
                             composable(Routes.PDF_DETAIL) { backStackEntry ->
+                                val pdfId = backStackEntry.arguments?.getString("pdfId") ?: ""
                                 PdfDetailScreen(
-                                    pdfId = backStackEntry.arguments?.getString("pdfId") ?: ""
+                                    pdfId = pdfId,
+                                    onPageClick = { currentPdfId, page, order, rotations, deleted, edited ->
+                                        // Working state lives in PdfDetailScreen only;
+                                        // hand it to the viewer via savedStateHandle.
+                                        navController.currentBackStackEntry?.savedStateHandle?.apply {
+                                            set("viewer_order", ArrayList(order))
+                                            set("viewer_rotations", ArrayList(rotations.entries.flatMap { listOf(it.key, it.value) }))
+                                            set("viewer_deleted", ArrayList(deleted))
+                                            set("viewer_edited", ArrayList(edited.entries.map { "${it.key}\u0001${it.value}" }))
+                                        }
+                                        navController.navigate("viewer/$currentPdfId/$page")
+                                    },
+                                    onEditPdfPage = { id, page -> navController.navigate("pdf-review/$id/$page") },
+                                    editResultHandle = backStackEntry.savedStateHandle
+                                )
+                            }
+                            composable(Routes.PREVIEW) { backStackEntry ->
+                                val pdfId = backStackEntry.arguments?.getString("pdfId") ?: ""
+                                val context = LocalContext.current
+                                val scope = rememberCoroutineScope()
+                                var showSignatureDialog by remember { mutableStateOf(false) }
+                                DocumentPreviewScreen(
+                                    pdfId = pdfId,
+                                    onBack = { navController.popBackStack() },
+                                    onEdit = { id -> navController.navigate("pdf/$id") },
+                                    onOpenPage = { id, page ->
+                                        navController.navigate("viewer/$id/$page")
+                                    },
+                                    onShare = { id ->
+                                        val record = pdfViewModel.pdfs.value.firstOrNull { it.id.toString() == id }
+                                        if (record != null) {
+                                            try {
+                                                val uri = FileProvider.getUriForFile(
+                                                    context,
+                                                    "${context.packageName}.fileprovider",
+                                                    pdfViewModel.pdfFile(record)
+                                                )
+                                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "application/pdf"
+                                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(
+                                                    Intent.createChooser(intent, context.getString(R.string.share))
+                                                )
+                                            } catch (e: Exception) {
+                                                // No status line on the preview screen; a failed share is silent.
+                                            }
+                                        }
+                                    },
+                                    onSign = { showSignatureDialog = true },
+                                    onRename = { id, name ->
+                                        val record = pdfViewModel.pdfs.value.firstOrNull { it.id.toString() == id }
+                                        if (record != null) {
+                                            scope.launch { pdfViewModel.renamePdf(record, name) }
+                                        }
+                                    }
+                                )
+                                if (showSignatureDialog) {
+                                    SignatureLibraryDialog(
+                                        onApply = { signature ->
+                                            showSignatureDialog = false
+                                            scope.launch {
+                                                val record = pdfViewModel.pdfs.value.firstOrNull { it.id.toString() == pdfId }
+                                                    ?: return@launch
+                                                pdfViewModel.stampSavedSignature(
+                                                    record,
+                                                    signature,
+                                                    PdfAnnotations.AnnotPosition.BOTTOM_RIGHT,
+                                                    SignatureStampManager.getWidthPt(context)
+                                                )
+                                            }
+                                        },
+                                        onDismiss = { showSignatureDialog = false }
+                                    )
+                                }
+                            }
+                            composable(Routes.VIEWER) { backStackEntry ->
+                                val saved = navController.previousBackStackEntry?.savedStateHandle
+                                val order = saved?.get<List<Int>>("viewer_order") ?: emptyList()
+                                val rotFlat = saved?.get<List<Int>>("viewer_rotations") ?: emptyList()
+                                val rotations = rotFlat.chunked(2).associate { (k, v) -> k to v }
+                                val deleted = saved?.get<List<Int>>("viewer_deleted")?.toSet() ?: emptySet()
+                                val editedFlat = saved?.get<List<String>>("viewer_edited") ?: emptyList()
+                                val edited = editedFlat.mapNotNull { s ->
+                                    val i = s.indexOf('\u0001')
+                                    if (i < 0) null else s.substring(0, i).toIntOrNull()?.to(s.substring(i + 1))
+                                }.toMap()
+                                PageViewerScreen(
+                                    pdfId = backStackEntry.arguments?.getString("pdfId") ?: "",
+                                    initialPage = backStackEntry.arguments?.getString("page")?.toIntOrNull() ?: 0,
+                                    onBack = { navController.popBackStack() },
+                                    order = order,
+                                    rotations = rotations,
+                                    deleted = deleted,
+                                    edited = edited,
+                                    onEditPage = { id, page -> navController.navigate("pdf-review/$id/$page") }
+                                )
+                            }
+                            composable(Routes.REVIEW_EDIT) { backStackEntry ->
+                                ReviewScreen(
+                                    pageId = backStackEntry.arguments?.getString("pageId") ?: "",
+                                    onDone = { navController.popBackStack() }
+                                )
+                            }
+                            composable(Routes.PDF_REVIEW) { backStackEntry ->
+                                val pdfId = backStackEntry.arguments?.getString("pdfId") ?: ""
+                                val page = backStackEntry.arguments?.getString("page")?.toIntOrNull() ?: 0
+                                ReviewScreen(
+                                    pdfId = pdfId,
+                                    pdfPage = page,
+                                    onDone = { navController.popBackStack() },
+                                    onPdfDone = { id, pg, path ->
+                                        navController.previousBackStackEntry?.savedStateHandle?.apply {
+                                            set("pdfedit_pdfid", id)
+                                            set("pdfedit_page", pg)
+                                            set("pdfedit_path", path)
+                                        }
+                                        navController.popBackStack()
+                                    }
                                 )
                             }
                             composable(Routes.CAMERA) {
@@ -477,7 +609,10 @@ class MainActivity : FragmentActivity() {
                             composable(Routes.DOCUMENT) { backStackEntry ->
                                 DocumentScreen(
                                     docId = backStackEntry.arguments?.getString("docId") ?: "",
-                                    onBack = { navController.popBackStack() }
+                                    onBack = { navController.popBackStack() },
+                                    onEditPage = { pageId ->
+                                        navController.navigate("review-edit/$pageId")
+                                    }
                                 )
                             }
                             composable(Routes.EXPENSES) {
