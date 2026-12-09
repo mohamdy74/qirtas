@@ -82,12 +82,20 @@ jobs:
           name: app-release
           path: app/build/outputs/apk/release/app-release.apk
 
+      # R8 mapping: without it, a release stack trace is obfuscated names.
+      # Uploaded as an artifact so a future crash.txt can be de-obfuscated.
+      - name: Upload R8 mapping
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: app-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
+
       # Publish the APK as a GitHub Release so the in-app updater can find
       # it without a login (Actions artifacts need a GitHub login and expire
       # after 90 days). The artifact upload above stays as a fallback.
       # Tag is unique per run; on a re-run the release already exists, so
       # fall back to re-uploading (clobbering) the assets.
-      # The asset carries a branded, versioned filename (Qirtas-v0.1.0-mvp-15.apk)
+      # The asset carries a branded, versioned filename (Qirtas-v0.1.0-mvp-<run-number>.apk)
       # so each build downloads as a new file. The in-app updater finds the
       # asset by its .apk suffix, so the rename is safe for it.
       # A "<apk>.sha256" file (sha256sum output) is published next to the APK;
