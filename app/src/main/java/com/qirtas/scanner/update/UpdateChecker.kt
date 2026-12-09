@@ -64,6 +64,7 @@ object UpdateChecker {
      */
     fun check(
         currentVersion: String,
+        currentBuild: Int = 0,
         repos: List<String> = REPOS,
         fetcher: (String) -> String? = ::fetchUrl
     ): Result {
@@ -74,7 +75,7 @@ object UpdateChecker {
                 null
             } ?: continue
             val info = parseLatest(body) ?: continue
-            return if (isNewer(info.latestVersion, currentVersion)) Result.Available(info)
+            return if (isNewer(info.latestVersion, currentVersion, currentBuild)) Result.Available(info)
             else Result.UpToDate
         }
         return Result.Failed
@@ -114,12 +115,18 @@ object UpdateChecker {
     /**
      * True when [latest] is a newer version than [current].
      * Compares dot-separated numeric parts (missing = 0); when the
-     * numeric core is equal, a plain release beats a pre-release
-     * suffix ("0.1.0" > "0.1.0-mvp"); two suffixed versions compare
-     * numerically when both suffixes are numbers ("52" > "9"), else
-     * lexically. Anything unparsable is not newer.
+     * numeric core is equal, a plain release beats a suffixed one
+     * ("0.1.0" > "0.1.0-mvp"); two suffixed versions compare their
+     * pre-release label first, then the trailing build number.
+     * The release tag embeds the versionCode as a "-N" suffix
+     * ("v0.1.0-mvp-3") while [current] is only the versionName
+     * ("0.1.0-mvp"), so [currentBuild] must be the installed
+     * versionCode — otherwise the same release is reported as an
+     * update forever ("mvp-3" > "mvp" lexically). Pure-number
+     * suffixes are build numbers ("52" > "9"). Anything unparsable
+     * is not newer.
      */
-    fun isNewer(latest: String, current: String): Boolean {
+    fun isNewer(latest: String, current: String, currentBuild: Int = 0): Boolean {
         val (latestCore, latestSuffix) = splitVersion(latest) ?: return false
         val (currentCore, currentSuffix) = splitVersion(current) ?: return false
         val size = maxOf(latestCore.size, currentCore.size)
@@ -128,15 +135,36 @@ object UpdateChecker {
             val b = currentCore.getOrElse(i) { 0 }
             if (a != b) return a > b
         }
-        if (latestSuffix == currentSuffix) return false
-        if (latestSuffix == null) return true // plain release > pre-release
-        if (currentSuffix == null) return false
-        // Build numbers compare numerically ("52" > "9"); anything else
-        // compares lexically ("mvp" vs "beta").
-        val latestNum = latestSuffix.toIntOrNull()
-        val currentNum = currentSuffix.toIntOrNull()
-        if (latestNum != null && currentNum != null) return latestNum > currentNum
-        return latestSuffix > currentSuffix
+        if (latestSuffix == null && currentSuffix != null) return true // plain release > suffixed
+        if (latestSuffix != null && currentSuffix == null) return false
+        if (latestSuffix == null && currentSuffix == null) return false
+        // Both suffixed: compare the pre-release label, then the build number.
+        val (latestPre, latestBuild) = splitSuffix(latestSuffix)
+        val (currentPre, currentBuildFromSuffix) = splitSuffix(currentSuffix)
+        if (latestPre != currentPre) {
+            // One is a pure build number and the other a label: keep the
+            // old lexical/numeric comparison on the full suffixes.
+            val latestNum = latestSuffix.toIntOrNull()
+            val currentNum = currentSuffix.toIntOrNull()
+            if (latestNum != null && currentNum != null) return latestNum > currentNum
+            return latestSuffix > currentSuffix
+        }
+        val installedBuild = currentBuildFromSuffix ?: currentBuild
+        return (latestBuild ?: 0) > installedBuild
+    }
+
+    /**
+     * Splits a version suffix into its pre-release label and trailing
+     * build number: "mvp-3" → ("mvp", 3); "52" → (null, 52);
+     * "mvp" → ("mvp", null); null → (null, null).
+     */
+    private fun splitSuffix(suffix: String?): Pair<String?, Int?> {
+        if (suffix == null) return null to null
+        suffix.toIntOrNull()?.let { return null to it }
+        val dash = suffix.lastIndexOf('-')
+        if (dash < 0) return suffix to null
+        val build = suffix.substring(dash + 1).toIntOrNull() ?: return suffix to null
+        return suffix.substring(0, dash) to build
     }
 
     /** "v0.2.0-52" → ([0, 2, 0], "52"); "0.1.0-mvp" → ([0, 1, 0], "mvp"). */
