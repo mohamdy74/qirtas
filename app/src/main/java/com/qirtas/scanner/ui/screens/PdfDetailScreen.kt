@@ -12,6 +12,8 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -118,6 +120,7 @@ private val annotPositionSaver = Saver<PdfAnnotations.AnnotPosition, String>(
  * working state, saved as ONE new file ("… - edited"). The original
  * file is never overwritten. Arabic default, full RTL.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PdfDetailScreen(
     pdfId: String,
@@ -619,7 +622,12 @@ fun PdfDetailScreen(
             )
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Position chips wrap (FlowRow): a plain Row squeezed the
+            // last chip ("Bottom right") into a vertical sliver.
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 for (pos in PdfAnnotations.AnnotPosition.values()) {
                     FilterChip(
                         selected = annotPosition == pos,
