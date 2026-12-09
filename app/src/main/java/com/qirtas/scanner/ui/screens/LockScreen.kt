@@ -18,7 +18,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -33,9 +32,9 @@ import com.qirtas.scanner.R
 
 /**
  * App-lock gate (v1): shown instead of the app content while locked.
- * PIN pad (4–6 digits, ✓ to confirm — the length is not fixed, so no
- * auto-submit) always; fingerprint button when biometrics are enrolled
- * and the user enabled them. The PIN hash check is local.
+ * PIN pad (exactly 4 digits, ✓ to confirm) always; fingerprint button
+ * when biometrics are enrolled and the user enabled them. The PIN hash
+ * check is local.
  * NOTE: MainActivity must extend FragmentActivity for BiometricPrompt.
  */
 @Composable
@@ -150,7 +149,7 @@ fun LockScreen(onUnlocked: () -> Unit) {
             style = MaterialTheme.typography.headlineMedium
         )
         Text(
-            text = "●".repeat(pin.length) + "○".repeat((6 - pin.length).coerceAtLeast(0)),
+            text = "●".repeat(pin.length) + "○".repeat((4 - pin.length).coerceAtLeast(0)),
             style = MaterialTheme.typography.headlineMedium,
             color = if (error || mismatch) MaterialTheme.colorScheme.error
             else MaterialTheme.colorScheme.primary
@@ -238,14 +237,53 @@ private fun PinPad(
                         when (key) {
                             "⌫" -> onPinChange(pin.dropLast(1))
                             "✓" -> onConfirm()
-                            else -> if (pin.length < 6) onPinChange(pin + key)
+                            else -> if (pin.length < 4) onPinChange(pin + key)
                         }
                     },
-                    enabled = key != "✓" || pin.length >= 4,
+                    enabled = key != "✓" || pin.length == 4,
                     modifier = Modifier.size(72.dp)
                 ) { Text(key, style = MaterialTheme.typography.headlineSmall) }
             }
         }
+    }
+}
+
+/** Shared shell for the PIN setup/verify screens: title + 4-slot dots +
+ *  optional error line + content slot + cancel button. LockScreen keeps
+ *  its own Column (biometric button, forgot-PIN, reset dialog). */
+@Composable
+private fun PinShell(
+    title: String,
+    dots: String,
+    isError: Boolean,
+    errorText: String?,
+    cancelLabel: Int,
+    onCancel: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineMedium
+        )
+        Text(
+            text = dots,
+            style = MaterialTheme.typography.headlineMedium
+        )
+        if (isError && errorText != null) {
+            Text(
+                text = errorText,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+        content()
+        OutlinedButton(onClick = onCancel) { Text(stringResource(cancelLabel)) }
     }
 }
 
@@ -255,39 +293,27 @@ fun PinSetupScreen(
     onDone: (String) -> Unit,
     onCancel: () -> Unit
 ) {
-    var pin by remember { mutableStateOf("") }
-    var confirm by remember { mutableStateOf("") }
-    var step by remember { mutableStateOf(0) } // 0 = enter, 1 = confirm
-    var error by remember { mutableStateOf(false) }
+    var pin by rememberSaveable { mutableStateOf("") }
+    var confirm by rememberSaveable { mutableStateOf("") }
+    var step by rememberSaveable { mutableStateOf(0) } // 0 = enter, 1 = confirm
+    var error by rememberSaveable { mutableStateOf(false) }
+    val entered = if (step == 0) pin else confirm
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)
+    PinShell(
+        title = stringResource(
+            if (step == 0) R.string.lock_set_pin else R.string.lock_confirm_pin
+        ),
+        dots = "●".repeat(entered.length) + "○".repeat((4 - entered.length).coerceAtLeast(0)),
+        isError = error,
+        errorText = if (error) stringResource(R.string.lock_pin_mismatch) else null,
+        cancelLabel = R.string.lock_cancel,
+        onCancel = onCancel
     ) {
-        Text(
-            text = stringResource(
-                if (step == 0) R.string.lock_set_pin else R.string.lock_confirm_pin
-            ),
-            style = MaterialTheme.typography.headlineMedium
-        )
-        Text(
-            text = "●".repeat(if (step == 0) pin.length else confirm.length),
-            style = MaterialTheme.typography.headlineMedium
-        )
-        if (error) {
-            Text(
-                text = stringResource(R.string.lock_pin_mismatch),
-                color = MaterialTheme.colorScheme.error
-            )
-        }
         if (step == 0) {
             PinPad(
                 pin = pin,
                 onPinChange = { pin = it; error = false },
-                onConfirm = { if (pin.length >= 4) step = 1 }
+                onConfirm = { if (pin.length == 4) step = 1 }
             )
         } else {
             PinPad(
@@ -304,6 +330,38 @@ fun PinSetupScreen(
                 }
             )
         }
-        OutlinedButton(onClick = onCancel) { Text(stringResource(R.string.ocr_close)) }
+    }
+}
+
+/** PIN verify screen: enter the current PIN to confirm a sensitive action (e.g. disabling the lock). */
+@Composable
+fun PinVerifyScreen(
+    title: String,
+    onVerified: () -> Unit,
+    onCancel: () -> Unit
+) {
+    var pin by rememberSaveable { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    PinShell(
+        title = title,
+        dots = "●".repeat(pin.length) + "○".repeat((4 - pin.length).coerceAtLeast(0)),
+        isError = error,
+        errorText = if (error) stringResource(R.string.lock_wrong_pin) else null,
+        cancelLabel = R.string.lock_cancel,
+        onCancel = onCancel
+    ) {
+        PinPad(
+            pin = pin,
+            onPinChange = { pin = it; error = false },
+            onConfirm = {
+                if (AppLockManager.verifyPin(context, pin)) onVerified()
+                else {
+                    error = true
+                    pin = ""
+                }
+            }
+        )
     }
 }

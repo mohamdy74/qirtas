@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +42,15 @@ class SignaturePadState {
 
     fun clear() {
         strokes = emptyList()
+    }
+
+    /** True when there is at least one finished stroke to undo. */
+    val canUndo: Boolean
+        get() = strokes.isNotEmpty()
+
+    /** Removes the last finished stroke (one undo step). */
+    fun undo() {
+        if (strokes.isNotEmpty()) strokes = strokes.dropLast(1)
     }
 
     fun toBitmap(): Bitmap? = renderSignatureBitmap(strokes, padSize)
@@ -79,6 +89,7 @@ fun SignaturePad(
             .fillMaxWidth()
             .height(200.dp)
             .background(Color.White)
+            .clipToBounds()
             .onSizeChanged { state.padSize = it }
             .pointerInput(Unit) {
                 detectDragGestures(
@@ -87,7 +98,17 @@ fun SignaturePad(
                     onDragCancel = { state.cancelStroke() },
                     onDrag = { change, _ ->
                         change.consume()
-                        state.extendStroke(change.position)
+                        // The finger keeps reporting positions after it
+                        // leaves the pad — a stroke must end at the edge,
+                        // never draw over the fields below the pad.
+                        val size = state.padSize
+                        if (change.position.x in 0f..size.width.toFloat() &&
+                            change.position.y in 0f..size.height.toFloat()
+                        ) {
+                            state.extendStroke(change.position)
+                        } else {
+                            state.endStroke()
+                        }
                     }
                 )
             }
