@@ -3,4 +3,15 @@
     <style name="Theme.Qirtas" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowLightStatusBar">true</item>
     </style>
+
+    <!-- Splash (Android 12+ SplashScreen API, backported by
+         core-splashscreen to API 23): ink field + Q lettermark, no white
+         flash on cold start. postSplashScreenTheme switches to the
+         normal theme after the first frame. -->
+    <style name="Theme.Qirtas.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/splash_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="windowSplashScreenAnimationDuration">1000</item>
+        <item name="postSplashScreenTheme">@style/Theme.Qirtas</item>
+    </style>
 </resources>

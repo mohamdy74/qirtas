@@ -31,11 +31,16 @@
     <string name="export_txt">Export text (OCR)</string>
     <string name="search_hint">Search documents…</string>
     <string name="camera_permission_needed">Camera permission is needed to scan documents.</string>
+    <string name="camera_permission_title">Camera permission</string>
+    <string name="camera_permission_grant">Allow camera</string>
+    <string name="camera_permission_denied_title">Camera permission is off</string>
+    <string name="camera_permission_denied">Camera access is off. Turn it on in Settings to scan documents.</string>
+    <string name="camera_permission_settings">Open Settings</string>
+    <string name="camera_unavailable">Camera unavailable on this device.</string>
     <!-- Phase 1: PDF toolkit -->
     <string name="import_pdf">Import PDF</string>
     <string name="import_images">Images → PDF</string>
     <string name="search_pdfs">Search PDFs…</string>
-    <string name="merge_selected">Merge %1$d PDFs</string>
     <string name="empty_pdfs">No PDFs yet — import one, or turn images into a PDF.</string>
     <string name="share">Share</string>
     <string name="print">Print</string>
@@ -53,13 +58,14 @@
     <string name="tool_scan">Scan</string>
     <string name="tool_scan_desc">Camera capture</string>
     <string name="tool_images_pdf_desc">Turn images into one PDF</string>
-    <string name="tool_pdf_images_desc">Save every page as an image</string>
+    <string name="tool_pdf_images_desc">Save pages as images</string>
+    <string name="tool_merge">Merge PDFs</string>
     <string name="tool_merge_desc">Combine PDFs into one</string>
     <string name="tool_split_desc">Take pages out of a PDF</string>
     <string name="tool_compress_desc">Make a PDF smaller</string>
     <string name="tool_reorder_desc">Change the page order</string>
     <string name="tool_rotate_desc">Rotate pages</string>
-    <string name="tool_protect_desc">Lock a PDF with a password</string>
+    <string name="tool_protect_desc">Lock a PDF</string>
     <string name="tool_ocr">Read text (OCR)</string>
     <string name="tool_ocr_desc">Extract text from a page</string>
     <string name="nav_tools">Tools</string>
@@ -75,6 +81,11 @@
     <string name="status_choose_pdf_first">Choose a PDF first</string>
     <string name="status_merged_saved">Merged PDF saved</string>
     <string name="status_import_failed">Import failed</string>
+    <string name="status_no_picker">No file picker found on this device</string>
+    <string name="crash_title">The app crashed</string>
+    <string name="crash_message">A crash report from the last run was saved. Share it so the problem can be fixed.</string>
+    <string name="crash_share">Share report</string>
+    <string name="crash_delete">Delete</string>
     <!-- Detail screen -->
     <string name="pdf_not_found">PDF not found</string>
     <string name="back">Back</string>
@@ -100,6 +111,7 @@
     <string name="move_page_down">Move page down</string>
     <string name="rotate_page">Rotate page 90°</string>
     <string name="delete_page">Delete page</string>
+    <string name="signature_undo">Undo</string>
     <string name="undo_delete">Undo delete</string>
     <!-- Settings -->
     <string name="theme_title">Appearance</string>
@@ -214,11 +226,16 @@
     <string name="lock_set_pin_button">Set PIN</string>
     <string name="settings_backup_title">Backup</string>
     <string name="backup_button">Back up now</string>
+    <string name="backup_location_app">App folder (backup)</string>
+    <string name="backup_location_custom">A folder I choose</string>
+    <string name="backup_choose_folder">Choose folder</string>
+    <string name="backup_folder_chosen">Folder: %1$s</string>
     <string name="backup_saved">Backup saved: %1$s</string>
     <string name="backup_failed">Backup failed</string>
     <string name="signature_library_title">My signatures</string>
     <string name="signature_stamp_defaults">Stamp defaults</string>
-    <string name="signature_size_label">Signature size: %1$d pt</string>
+    <string name="signature_size_title">Signature size</string>
+    <string name="signature_size_value">%1$d pt</string>
     <string name="signature_auto_stamp">Stamp automatically on export</string>
     <string name="lock_title">Enter PIN</string>
     <string name="lock_wrong_pin">Wrong PIN</string>
@@ -227,14 +244,15 @@
     <string name="lock_use_pin">Use PIN</string>
     <string name="lock_use_fingerprint">Use fingerprint</string>
     <string name="lock_biometric_failed">Fingerprint not recognized</string>
-    <string name="lock_set_pin">Set a PIN (4–6 digits)</string>
+    <string name="lock_set_pin">Set a 4-digit PIN</string>
     <string name="lock_confirm_pin">Confirm PIN</string>
     <string name="lock_pin_mismatch">PINs do not match</string>
     <string name="lock_forgot_pin">Forgot PIN?</string>
     <string name="lock_recovery_biometric_title">Verify it\'s you</string>
     <string name="lock_recovery_biometric_subtitle">Use your fingerprint to set a new PIN</string>
-    <string name="lock_set_new_pin">Set a new PIN (4–6 digits)</string>
+    <string name="lock_set_new_pin">Set a new 4-digit PIN</string>
     <string name="lock_confirm_new_pin">Confirm the new PIN</string>
+    <string name="lock_enter_pin_to_disable">Enter your PIN to disable the lock</string>
     <string name="lock_reset_title">Remove app lock?</string>
     <string name="lock_reset_message">This removes the app lock only. Your documents stay on this device.</string>
     <string name="lock_reset_confirm">Remove lock</string>
