@@ -51,6 +51,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -239,7 +240,7 @@ fun ReviewScreen(
     LaunchedEffect(pdfId, pdfPage) {
         if (!isPdfMode) return@LaunchedEffect
         val id = pdfId!!.toLongOrNull() ?: run { pdfLoadFailed = true; return@LaunchedEffect }
-        val rec = pdfViewModel.pdfs.value.firstOrNull { it.id == id }
+        val rec = pdfViewModel.findPdfFile(id)
             ?: run { pdfLoadFailed = true; return@LaunchedEffect }
         val editFile = pdfViewModel.pdfEditFile(pdfId, pdfPage)
         val bmp = withContext(Dispatchers.IO) {
@@ -500,12 +501,13 @@ fun ReviewScreen(
                         drawLine(Color(0xFFE9A319), pts[i], pts[(i + 1) % pts.size], strokeWidth = 4f)
                     }
                 }
+                val halfHandlePx = with(LocalDensity.current) { 20.dp.toPx() }
                 corners!!.forEachIndexed { index, point ->
                     val dx = (point.x / bmp.width * displaySize.width).toFloat()
                     val dy = (point.y / bmp.height * displaySize.height).toFloat()
                     Box(
                         modifier = Modifier
-                            .offset { IntOffset((dx - 20).roundToInt(), (dy - 20).roundToInt()) }
+                            .offset { IntOffset((dx - halfHandlePx).roundToInt(), (dy - halfHandlePx).roundToInt()) }
                             .size(40.dp)
                             .background(Color(0xFFE9A319), CircleShape)
                             .pointerInput(index) {
@@ -583,9 +585,19 @@ fun ReviewScreen(
                         selected = false,
                         onClick = {
                             if (code.text.startsWith("http://") || code.text.startsWith("https://")) {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse(code.text))
-                                )
+                                val opened = runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(code.text))
+                                    )
+                                }.isSuccess
+                                if (!opened) {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                                        as ClipboardManager
+                                    clipboard.setPrimaryClip(
+                                        ClipData.newPlainText("qirtas-code", code.text)
+                                    )
+                                    barcodeStatus = context.getString(R.string.barcode_copied)
+                                }
                             } else {
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
                                     as ClipboardManager
@@ -786,7 +798,17 @@ fun ReviewScreen(
                 scope.launch(Dispatchers.IO) {
                     val id = pageId.toLongOrNull() ?: return@launch
                     val page = viewModel.pageById(id) ?: return@launch
-                    filtered?.let { viewModel.saveProcessedBitmap(page, it, preset.name) }
+                    val outBmp = filtered ?: run {
+                        val src = original
+                        val c = corners
+                        if (src != null && c != null) {
+                            val warped = runCatching { DocumentProcessor.warp(src, c) }.getOrNull() ?: src
+                            val applied = runCatching { FilterPipeline.apply(warped, preset, controls) }.getOrNull()
+                            if (warped !== src && warped !== applied) warped.recycle()
+                            applied
+                        } else null
+                    }
+                    outBmp?.let { viewModel.saveProcessedBitmap(page, it, preset.name) }
                     withContext(Dispatchers.Main) {
                         // The saved file is now the warped + filtered
                         // image, so the hoisted corners / preset belong

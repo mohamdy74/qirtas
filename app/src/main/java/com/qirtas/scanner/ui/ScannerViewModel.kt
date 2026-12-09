@@ -220,9 +220,11 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             )
             val pageFile = File(docsDir, "doc_${docId}_p0.jpg")
             photoFile.copyTo(pageFile, overwrite = true)
-            dao.insertPage(
+            val pageId = dao.insertPage(
                 Page(docId = docId, orderIndex = 0, imagePath = pageFile.name, filter = presetName)
             )
+            refresh()
+            pageId
         }
 
     /**

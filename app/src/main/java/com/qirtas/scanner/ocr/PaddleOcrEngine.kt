@@ -111,11 +111,11 @@ class PaddleOcrEngine(context: Context) : OcrEngine {
         try {
             val input = bitmapToNchw(resized, w, h)
 
-            val inputTensor = OnnxTensor.createTensor(env, input, longArrayOf(1, 3, h.toLong(), w.toLong()))
-            val output = detSession.run(mapOf(detSession.inputNames.first() to inputTensor))
-            val probMap = (output[0].value as Array<Array<Array<FloatArray>>>)[0][0]
-            output.close()
-            inputTensor.close()
+            val probMap = OnnxTensor.createTensor(env, input, longArrayOf(1, 3, h.toLong(), w.toLong())).use { inputTensor ->
+                detSession.run(mapOf(detSession.inputNames.first() to inputTensor)).use { output ->
+                    (output[0].value as Array<Array<Array<FloatArray>>>)[0][0]
+                }
+            }
 
             val flat = FloatArray(h * w) { i -> probMap[i / w][i % w] }
             prob.put(0, 0, flat)
@@ -163,11 +163,11 @@ class PaddleOcrEngine(context: Context) : OcrEngine {
         val resized = Bitmap.createScaledBitmap(crop, targetW, targetH, true)
         try {
             val input = bitmapToNchw(resized, targetW, targetH)
-            val inputTensor = OnnxTensor.createTensor(env, input, longArrayOf(1, 3, targetH.toLong(), targetW.toLong()))
-            val output = session.run(mapOf(session.inputNames.first() to inputTensor))
-            val logits = output[0].value as Array<Array<FloatArray>>
-            output.close()
-            inputTensor.close()
+            val logits = OnnxTensor.createTensor(env, input, longArrayOf(1, 3, targetH.toLong(), targetW.toLong())).use { inputTensor ->
+                session.run(mapOf(session.inputNames.first() to inputTensor)).use { output ->
+                    output[0].value as Array<Array<FloatArray>>
+                }
+            }
             val (text, conf) = ctcDecode(logits[0], dict)
             val ordered = if (isArabic) BidiReorder.visualToLogical(text) else text
             return ordered to conf
@@ -188,7 +188,9 @@ class PaddleOcrEngine(context: Context) : OcrEngine {
             for (i in 1 until step.size) if (step[i] > bestVal) { bestVal = step[i]; best = i }
             if (best != 0 && best != prev) {
                 if (best - 1 < dict.size) sb.append(dict[best - 1])
-                confSum += bestVal
+                var expSum = 0.0
+                for (v in step) expSum += kotlin.math.exp((v - bestVal).toDouble())
+                confSum += (1.0 / expSum).toFloat()
                 confCount++
             }
             prev = best
@@ -248,8 +250,7 @@ object BidiReorder {
         if (visual.isEmpty()) return visual
         val hasArabic = visual.any { it in '\u0600'..'\u06FF' || it in '\u0750'..'\u077F' || it in '\uFB50'..'\uFDFF' || it in '\uFE70'..'\uFEFF' }
         if (!hasArabic) return visual
-        val hasLatinOrDigit = visual.any { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
-        if (!hasLatinOrDigit) return visual.reversed()
+
         return try {
             val bidi = android.icu.text.Bidi(visual, android.icu.text.Bidi.DIRECTION_DEFAULT_RIGHT_TO_LEFT)
             // android.icu Bidi.getVisualMap() takes no args and returns the map.

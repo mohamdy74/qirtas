@@ -111,7 +111,7 @@ fun PageViewerScreen(
     // Same lookup as PdfDetailScreen: pdfId is the Room id as a string.
     LaunchedEffect(pdfId) {
         val id = pdfId.toLongOrNull() ?: return@LaunchedEffect
-        record = viewModel.pdfs.value.firstOrNull { it.id == id }
+        record = viewModel.findPdfFile(id)
     }
 
     val rec = record

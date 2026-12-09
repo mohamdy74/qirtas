@@ -39,11 +39,13 @@ object PdfTools {
     /** Renders one page (0-based) to a bitmap at [dpi]. Caller recycles it. */
     fun renderPage(file: File, pageIndex: Int, dpi: Float = 96f): Bitmap? {
         return try {
-            PDDocument.load(file).use { doc ->
+            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 if (pageIndex !in 0 until doc.numberOfPages) return null
                 PDFRenderer(doc).renderImageWithDPI(pageIndex, dpi)
             }
         } catch (e: Exception) {
+            null
+        } catch (e: OutOfMemoryError) {
             null
         }
     }

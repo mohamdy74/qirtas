@@ -26,10 +26,16 @@ object MemoryPressure {
 
     private val releasers = mutableListOf<() -> Unit>()
 
-    /** Registers a drop-references releaser (see the class doc). */
+    /** Registers a drop-references releaser (see the class doc) and returns an unregister callback. */
     @Synchronized
-    fun register(releaser: () -> Unit) {
+    fun register(releaser: () -> Unit): () -> Unit {
         releasers.add(releaser)
+        return { unregister(releaser) }
+    }
+
+    @Synchronized
+    fun unregister(releaser: () -> Unit) {
+        releasers.remove(releaser)
     }
 
     /** How many releasers are registered (for the crumb line). */

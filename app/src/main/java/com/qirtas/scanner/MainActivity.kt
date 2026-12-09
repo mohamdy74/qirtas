@@ -37,6 +37,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -47,6 +48,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -112,7 +115,8 @@ class MainActivity : FragmentActivity() {
     private val pendingView = kotlinx.coroutines.flow.MutableStateFlow<Uri?>(null)
 
     override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(LanguageManager.wrap(newBase))
+        super.attachBaseContext(newBase)
+        applyOverrideConfiguration(LanguageManager.overrideConfig(newBase))
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -187,6 +191,12 @@ class MainActivity : FragmentActivity() {
             else Routes.TOOLS
         setContent {
             val isDark by ThemeManager.isDark.collectAsState()
+            val layoutDir = if (LanguageManager.currentTag(this) == LanguageManager.ARABIC) {
+                LayoutDirection.Rtl
+            } else {
+                LayoutDirection.Ltr
+            }
+            CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
             QirtasTheme(darkTheme = isDark) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
@@ -424,7 +434,12 @@ class MainActivity : FragmentActivity() {
                                     onViewAllFiles = { navController.navigate(Routes.FILES) },
                                     onReviewFirstPage = { pageId ->
                                         navController.navigate("review/$pageId")
-                                    }
+                                    },
+                                    onOpenPdfDetail = { pdfId ->
+                                        navController.navigate("pdf/$pdfId")
+                                    },
+                                    pdfViewModel = pdfViewModel,
+                                    scannerViewModel = scannerViewModel
                                 )
                             }
                             composable(Routes.FILES) {
@@ -432,7 +447,8 @@ class MainActivity : FragmentActivity() {
                                     onPdfClick = { pdfId ->
                                         navController.navigate("preview/$pdfId")
                                     },
-                                    onTrashClick = { navController.navigate(Routes.TRASH) }
+                                    onTrashClick = { navController.navigate(Routes.TRASH) },
+                                    viewModel = pdfViewModel
                                 )
                             }
                             composable(Routes.SCANS) {
@@ -441,16 +457,21 @@ class MainActivity : FragmentActivity() {
                                     onDocumentClick = { docId ->
                                         navController.navigate("document/$docId")
                                     },
-                                    onExpensesClick = { navController.navigate(Routes.EXPENSES) }
+                                    onExpensesClick = { navController.navigate(Routes.EXPENSES) },
+                                    viewModel = scannerViewModel
                                 )
                             }
                             composable(Routes.SETTINGS) {
-                                SettingsScreen()
+                                SettingsScreen(
+                                    scannerViewModel = scannerViewModel,
+                                    pdfViewModel = pdfViewModel
+                                )
                             }
                             composable(Routes.PDF_DETAIL) { backStackEntry ->
                                 val pdfId = backStackEntry.arguments?.getString("pdfId") ?: ""
                                 PdfDetailScreen(
                                     pdfId = pdfId,
+                                    viewModel = pdfViewModel,
                                     onPageClick = { currentPdfId, page, order, rotations, deleted, edited ->
                                         // Working state lives in PdfDetailScreen only;
                                         // hand it to the viewer via savedStateHandle.
@@ -473,6 +494,7 @@ class MainActivity : FragmentActivity() {
                                 var showSignatureDialog by remember { mutableStateOf(false) }
                                 DocumentPreviewScreen(
                                     pdfId = pdfId,
+                                    viewModel = pdfViewModel,
                                     onBack = { navController.popBackStack() },
                                     onEdit = { id -> navController.navigate("pdf/$id") },
                                     onOpenPage = { id, page ->
@@ -496,7 +518,11 @@ class MainActivity : FragmentActivity() {
                                                     Intent.createChooser(intent, context.getString(R.string.share))
                                                 )
                                             } catch (e: Exception) {
-                                                // No status line on the preview screen; a failed share is silent.
+                                                android.widget.Toast.makeText(
+                                                    context,
+                                                    R.string.status_share_failed,
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
                                             }
                                         }
                                     },
@@ -542,6 +568,7 @@ class MainActivity : FragmentActivity() {
                                     pdfId = backStackEntry.arguments?.getString("pdfId") ?: "",
                                     initialPage = backStackEntry.arguments?.getString("page")?.toIntOrNull() ?: 0,
                                     onBack = { navController.popBackStack() },
+                                    viewModel = pdfViewModel,
                                     order = order,
                                     rotations = rotations,
                                     deleted = deleted,
@@ -552,7 +579,9 @@ class MainActivity : FragmentActivity() {
                             composable(Routes.REVIEW_EDIT) { backStackEntry ->
                                 ReviewScreen(
                                     pageId = backStackEntry.arguments?.getString("pageId") ?: "",
-                                    onDone = { navController.popBackStack() }
+                                    onDone = { navController.popBackStack() },
+                                    viewModel = scannerViewModel,
+                                    pdfViewModel = pdfViewModel
                                 )
                             }
                             composable(Routes.PDF_REVIEW) { backStackEntry ->
@@ -562,6 +591,8 @@ class MainActivity : FragmentActivity() {
                                     pdfId = pdfId,
                                     pdfPage = page,
                                     onDone = { navController.popBackStack() },
+                                    viewModel = scannerViewModel,
+                                    pdfViewModel = pdfViewModel,
                                     onPdfDone = { id, pg, path ->
                                         navController.previousBackStackEntry?.savedStateHandle?.apply {
                                             set("pdfedit_pdfid", id)
@@ -583,7 +614,9 @@ class MainActivity : FragmentActivity() {
                                     },
                                     onReviewFirstPage = { pageId ->
                                         navController.navigate("review/$pageId")
-                                    }
+                                    },
+                                    viewModel = scannerViewModel,
+                                    pdfViewModel = pdfViewModel
                                 )
                             }
                             composable(Routes.REVIEW) { backStackEntry ->
@@ -603,7 +636,9 @@ class MainActivity : FragmentActivity() {
                                                 launchSingleTop = true
                                             }
                                         }
-                                    }
+                                    },
+                                    viewModel = scannerViewModel,
+                                    pdfViewModel = pdfViewModel
                                 )
                             }
                             composable(Routes.DOCUMENT) { backStackEntry ->
@@ -612,20 +647,23 @@ class MainActivity : FragmentActivity() {
                                     onBack = { navController.popBackStack() },
                                     onEditPage = { pageId ->
                                         navController.navigate("review-edit/$pageId")
-                                    }
+                                    },
+                                    viewModel = scannerViewModel
                                 )
                             }
                             composable(Routes.EXPENSES) {
                                 ExpensesScreen(
-                                    onBack = { navController.popBackStack() }
+                                    onBack = { navController.popBackStack() },
+                                    viewModel = scannerViewModel
                                 )
                             }
                             composable(Routes.TRASH) {
-                                TrashScreen()
+                                TrashScreen(viewModel = pdfViewModel)
                             }
                         }
                     }
                 }
+            }
             }
         }
     }

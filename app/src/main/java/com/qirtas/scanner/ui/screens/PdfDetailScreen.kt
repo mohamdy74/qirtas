@@ -12,7 +12,6 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -20,16 +19,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -259,7 +257,7 @@ fun PdfDetailScreen(
 
     LaunchedEffect(pdfId) {
         val id = currentRecordId ?: pdfId.toLongOrNull() ?: return@LaunchedEffect
-        val rec = viewModel.pdfs.value.firstOrNull { it.id == id }
+        val rec = viewModel.findPdfFile(id)
         record = rec
         if (rec != null && loadedPdfId != pdfId) {
             loadedPdfId = pdfId
@@ -317,32 +315,34 @@ fun PdfDetailScreen(
     }
 
     val rec = record
-    val listState = rememberLazyListState()
-    // Column: the list takes the remaining space and the fixed bottom
+    val gridState = rememberLazyGridState()
+    // Column: the grid takes the remaining space and the fixed bottom
     // edit toolbar sits below it when a grid page is selected.
     Column(modifier = Modifier.fillMaxSize()) {
-    LazyColumn(
-        state = listState,
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        state = gridState,
         modifier = Modifier
             .weight(1f)
             .fillMaxWidth()
             .padding(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (rec == null) {
-            item {
+            item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(stringResource(R.string.pdf_not_found))
                 Button(onClick = { backDispatcher?.onBackPressed() }) { Text(stringResource(R.string.back)) }
             }
-            return@LazyColumn
+            return@LazyVerticalGrid
         }
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) {
             Text(
                 text = bidiWrap(rec.name),
                 style = MaterialTheme.typography.titleLarge
             )
         }
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) {
             Text(
                 text = context.resources.getQuantityString(
                     R.plurals.pages_count, rec.pageCount, rec.pageCount
@@ -350,7 +350,7 @@ fun PdfDetailScreen(
             )
         }
         if (status.isNotEmpty()) {
-            item {
+            item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(
                     text = status,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
@@ -359,7 +359,7 @@ fun PdfDetailScreen(
         }
 
         // Primary actions — one tap each.
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     try {
@@ -392,29 +392,8 @@ fun PdfDetailScreen(
         }
 
         // Page editing (working state → one saved copy).
-        item { Text(stringResource(R.string.pages_section), style = MaterialTheme.typography.titleMedium) }
-        item {
-            // Two-column page grid (CamScanner parity, Edit gap 1):
-            // larger thumbnails, one page-number badge per cell.
-            // A fixed-height, non-scrolling LazyVerticalGrid keeps the
-            // lazy composition of the old rows (only visible cells hold
-            // a bitmap) inside this screen's LazyColumn.
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val spacing = 8.dp
-                val cellWidth = (maxWidth - spacing) / 2
-                // A4 portrait ratio + one caption line under each cell.
-                val cellHeight = cellWidth * 1.414f + 32.dp
-                val rows = (order.size + 1) / 2
-                val gridHeight = if (rows == 0) 0.dp
-                else cellHeight * rows + spacing * (rows - 1)
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    modifier = Modifier.height(gridHeight),
-                    horizontalArrangement = Arrangement.spacedBy(spacing),
-                    verticalArrangement = Arrangement.spacedBy(spacing),
-                    userScrollEnabled = false
-                ) {
-                    itemsIndexed(order, key = { _, pageIndex -> pageIndex }) { _, pageIndex ->
+        item(span = { GridItemSpan(maxLineSpan) }) { Text(stringResource(R.string.pages_section), style = MaterialTheme.typography.titleMedium) }
+        itemsIndexed(order, key = { _, pageIndex -> pageIndex }) { _, pageIndex ->
                         val isDeleted = pageIndex in deleted
                         val rotation = rotations[pageIndex] ?: 0
                         val isDragging = draggingPage == pageIndex
@@ -587,43 +566,43 @@ fun PdfDetailScreen(
                                 maxLines = 1
                             )
                         }
-                    }
-                }
-            }
         }
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) {
             Text(
                 text = stringResource(R.string.live_tap_hint),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        item {
-            Button(onClick = {
-                scope.launch {
-                    // PDF edits (mvp-7): pages with a live edit file are
-                    // substituted as image pages; without edits this is
-                    // exactly the old editPages call. The working state
-                    // (including editedPages) stays — the saved file is a
-                    // NEW record, the screen keeps showing this one.
-                    val editedFiles = editedPages.mapNotNull { (page, path) ->
-                        val f = File(path)
-                        if (f.isFile) page to f else null
-                    }.toMap()
-                    val edited = if (editedFiles.isEmpty()) {
-                        viewModel.editPages(rec, order, rotations, deleted)
-                    } else {
-                        viewModel.editPagesWithEdits(rec, order, rotations, deleted, editedFiles)
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            val hasRemainingPages = order.any { it !in deleted }
+            Button(
+                onClick = {
+                    scope.launch {
+                        try {
+                            val editedFiles = editedPages.mapNotNull { (page, path) ->
+                                val f = File(path)
+                                if (f.isFile) page to f else null
+                            }.toMap()
+                            val edited = if (editedFiles.isEmpty()) {
+                                viewModel.editPages(rec, order, rotations, deleted)
+                            } else {
+                                viewModel.editPagesWithEdits(rec, order, rotations, deleted, editedFiles)
+                            }
+                            status = if (edited != null) context.getString(R.string.status_saved_as, edited.name)
+                            else context.getString(R.string.status_nothing_to_save)
+                        } catch (e: IllegalArgumentException) {
+                            status = context.getString(R.string.status_nothing_to_save)
+                        }
                     }
-                    status = if (edited != null) context.getString(R.string.status_saved_as, edited.name)
-                    else context.getString(R.string.status_nothing_to_save)
-                }
-            }) { Text(stringResource(R.string.save_edited_copy)) }
+                },
+                enabled = hasRemainingPages
+            ) { Text(stringResource(R.string.save_edited_copy)) }
         }
 
         // Split.
-        item { Text(stringResource(R.string.split_section), style = MaterialTheme.typography.titleMedium) }
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) { Text(stringResource(R.string.split_section), style = MaterialTheme.typography.titleMedium) }
+        item(span = { GridItemSpan(maxLineSpan) }) {
             OutlinedTextField(
                 value = splitRange,
                 onValueChange = { splitRange = it },
@@ -632,7 +611,7 @@ fun PdfDetailScreen(
                 modifier = Modifier.fillMaxWidth()
             )
         }
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     scope.launch {
@@ -668,12 +647,12 @@ fun PdfDetailScreen(
         // Compress — quality first: default quality 92 (max of the
         // 85–92 high-quality band), B&W pages lossless, never upscale,
         // never recompress an already-small file (PdfTools.compress).
-        item { Text(stringResource(R.string.compress_section), style = MaterialTheme.typography.titleMedium) }
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) { Text(stringResource(R.string.compress_section), style = MaterialTheme.typography.titleMedium) }
+        item(span = { GridItemSpan(maxLineSpan) }) {
             Text(stringResource(R.string.quality_label, quality.toInt()))
             Slider(value = quality, onValueChange = { quality = it }, valueRange = 50f..95f)
         }
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) {
             // Export to a target size (v1 batch 3): e.g. under 5 MB for email.
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
@@ -694,7 +673,7 @@ fun PdfDetailScreen(
                 }
             }
         }
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) {
             Button(onClick = {
                 scope.launch {
                     val out = viewModel.compress(
@@ -711,8 +690,8 @@ fun PdfDetailScreen(
         }
 
         // Protect.
-        item { Text(stringResource(R.string.protect_section), style = MaterialTheme.typography.titleMedium) }
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) { Text(stringResource(R.string.protect_section), style = MaterialTheme.typography.titleMedium) }
+        item(span = { GridItemSpan(maxLineSpan) }) {
             OutlinedTextField(
                 value = password,
                 onValueChange = { password = it },
@@ -721,7 +700,7 @@ fun PdfDetailScreen(
                 modifier = Modifier.fillMaxWidth()
             )
         }
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) {
             Button(
                 onClick = {
                     scope.launch {
@@ -735,7 +714,7 @@ fun PdfDetailScreen(
         }
 
         // Extract images (v1 batch 4): pull embedded images to Downloads.
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) {
             Button(onClick = {
                 scope.launch {
                     val n = viewModel.extractImages(rec)
@@ -747,23 +726,21 @@ fun PdfDetailScreen(
 
         // Bookmarks (v1 batch 4): working list, saved as one new file.
         // Tapping a bookmark scrolls to the page grid above.
-        item { Text(stringResource(R.string.bookmarks_section), style = MaterialTheme.typography.titleMedium) }
+        item(span = { GridItemSpan(maxLineSpan) }) { Text(stringResource(R.string.bookmarks_section), style = MaterialTheme.typography.titleMedium) }
         if (bookmarks.isEmpty()) {
-            item { Text(stringResource(R.string.bookmarks_empty)) }
+            item(span = { GridItemSpan(maxLineSpan) }) { Text(stringResource(R.string.bookmarks_empty)) }
         } else {
-            items(bookmarks) { bm ->
+            items(bookmarks, span = { GridItemSpan(maxLineSpan) }) { bm ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     TextButton(
                         onClick = {
-                            if (bm.pageIndex in order) {
-                                // The page grid is one item, after: title,
-                                // page count, optional status, actions row,
-                                // section header.
+                            val pos = order.indexOf(bm.pageIndex)
+                            if (pos >= 0) {
                                 val base = 4 + if (status.isNotEmpty()) 1 else 0
-                                scope.launch { listState.animateScrollToItem(base) }
+                                scope.launch { gridState.animateScrollToItem(base + pos) }
                             }
                         },
                         modifier = Modifier.weight(1f)
@@ -786,7 +763,7 @@ fun PdfDetailScreen(
                 }
             }
         }
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { showBookmarkDialog = true }) {
                     Text(stringResource(R.string.bookmark_add))
@@ -805,8 +782,8 @@ fun PdfDetailScreen(
 
         // Annotate (v1): sticky note + freehand drawing + saved-signature
         // stamp from the library. Every action writes a NEW file.
-        item { Text(stringResource(R.string.annotate_section), style = MaterialTheme.typography.titleMedium) }
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) { Text(stringResource(R.string.annotate_section), style = MaterialTheme.typography.titleMedium) }
+        item(span = { GridItemSpan(maxLineSpan) }) {
             OutlinedTextField(
                 value = annotPage,
                 onValueChange = { annotPage = it.filter { c -> c.isDigit() } },
@@ -815,7 +792,7 @@ fun PdfDetailScreen(
                 modifier = Modifier.fillMaxWidth()
             )
         }
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) {
             // Position chips wrap (FlowRow): a plain Row squeezed the
             // last chip ("Bottom right") into a vertical sliver.
             FlowRow(
@@ -831,7 +808,7 @@ fun PdfDetailScreen(
                 }
             }
         }
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { showNoteDialog = true }) { Text(stringResource(R.string.annotate_note)) }
                 Button(onClick = { showDrawDialog = true }) { Text(stringResource(R.string.annotate_draw)) }

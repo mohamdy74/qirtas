@@ -24,13 +24,27 @@ object FrameUtils {
             val yPlane = proxy.planes[0]
             val uPlane = proxy.planes[1]
             val vPlane = proxy.planes[2]
-            val ySize = yPlane.buffer.remaining()
-            val nv21 = ByteArray(ySize + proxy.width * proxy.height / 2)
-            yPlane.buffer.get(nv21, 0, ySize)
+            val w = proxy.width
+            val h = proxy.height
+            val ySize = w * h
+            val nv21 = ByteArray(ySize + w * h / 2)
+            val yBuffer = yPlane.buffer
+            val yRowStride = yPlane.rowStride
+            val yPixelStride = yPlane.pixelStride
+            var pos = 0
+            if (yPixelStride == 1 && yRowStride == w) {
+                yBuffer.get(nv21, 0, ySize)
+                pos = ySize
+            } else {
+                for (row in 0 until h) {
+                    for (col in 0 until w) {
+                        nv21[pos++] = yBuffer.get(row * yRowStride + col * yPixelStride)
+                    }
+                }
+            }
             val uBuffer = uPlane.buffer
             val vBuffer = vPlane.buffer
-            var pos = ySize
-            for (row in 0 until proxy.height / 2) {
+            for (row in 0 until h / 2) {
                 for (col in 0 until proxy.width / 2) {
                     val uIndex = row * uPlane.rowStride + col * uPlane.pixelStride
                     val vIndex = row * vPlane.rowStride + col * vPlane.pixelStride

@@ -44,10 +44,15 @@ class TesseractOcrEngine(context: Context) : OcrEngine {
      */
     private val apis = mutableMapOf<String, TessBaseAPI>()
 
-    private fun apiFor(lang: String): TessBaseAPI = synchronized(apis) {
-        apis.getOrPut(lang) {
-            TessBaseAPI().also { it.init(tessDataDir.parent, lang) }
+    private fun apiFor(lang: String): TessBaseAPI? = synchronized(apis) {
+        apis[lang]?.let { return it }
+        val api = TessBaseAPI()
+        if (!api.init(tessDataDir.parent, lang)) {
+            api.recycle()
+            return null
         }
+        apis[lang] = api
+        api
     }
 
     init {
@@ -77,7 +82,7 @@ class TesseractOcrEngine(context: Context) : OcrEngine {
 
     private fun runOnce(bitmap: Bitmap, lang: String): OcrResult {
         return try {
-            val api = apiFor(lang)
+            val api = apiFor(lang) ?: return OcrResult("", -1f)
             api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO)
             api.setImage(bitmap)
             val text = api.utF8Text ?: ""
@@ -86,17 +91,24 @@ class TesseractOcrEngine(context: Context) : OcrEngine {
             // boxes come from the ResultIterator (RIL_WORD level).
             val words = try {
                 val it = api.resultIterator
-                val out = mutableListOf<OcrWord>()
-                val level = TessBaseAPI.PageIteratorLevel.RIL_WORD
-                it.begin()
-                do {
-                    val wText = it.getUTF8Text(level) ?: continue
-                    val rect = it.getBoundingRect(level)
-                    val conf = it.confidence(level)
-                    out.add(OcrWord(wText, rect.left, rect.top, rect.right, rect.bottom, conf))
-                } while (it.next(level))
-                it.delete()
-                out
+                if (it == null) {
+                    emptyList()
+                } else {
+                    try {
+                        val out = mutableListOf<OcrWord>()
+                        val level = TessBaseAPI.PageIteratorLevel.RIL_WORD
+                        it.begin()
+                        do {
+                            val wText = it.getUTF8Text(level) ?: continue
+                            val rect = it.getBoundingRect(level)
+                            val conf = it.confidence(level)
+                            out.add(OcrWord(wText, rect.left, rect.top, rect.right, rect.bottom, conf))
+                        } while (it.next(level))
+                        out
+                    } finally {
+                        it.delete()
+                    }
+                }
             } catch (e: Exception) {
                 emptyList()
             }

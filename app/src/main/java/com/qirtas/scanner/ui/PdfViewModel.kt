@@ -39,6 +39,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -255,6 +257,9 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
             size > MemoryLimits.THUMBNAIL_CACHE_MAX_ENTRIES
     }
 
+    private val renderSemaphore = Semaphore(2)
+    private var unregisterMemoryPressure: (() -> Unit)? = null
+
     init {
         refresh()
         purgeExpiredTrash()
@@ -262,10 +267,20 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         // on memory pressure so the bitmaps become GC-able. NEVER
         // recycle here — a visible card may still be drawing a
         // cache-owned bitmap (P0-2); dropping the reference is enough.
-        com.qirtas.scanner.diagnostics.MemoryPressure.register {
+        unregisterMemoryPressure = com.qirtas.scanner.diagnostics.MemoryPressure.register {
             synchronized(thumbCache) { thumbCache.clear() }
         }
     }
+
+    override fun onCleared() {
+        super.onCleared()
+        unregisterMemoryPressure?.invoke()
+        unregisterMemoryPressure = null
+    }
+
+    suspend fun findPdfFile(id: Long): PdfFile? =
+        _pdfs.value.firstOrNull { it.id == id }
+            ?: withContext(Dispatchers.IO) { dao.pdfFile(id) }
 
     fun refresh() {
         viewModelScope.launch {
@@ -865,9 +880,12 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) {
             val key = Triple(record.id, pageIndex, dpi)
             synchronized(thumbCache) { thumbCache[key] }?.let { return@withContext it }
-            val bmp = PdfTools.renderPage(pdfFile(record), pageIndex, dpi) ?: return@withContext null
-            synchronized(thumbCache) { thumbCache[key] = bmp }
-            bmp
+            renderSemaphore.withPermit {
+                synchronized(thumbCache) { thumbCache[key] }?.let { return@withPermit it }
+                val bmp = PdfTools.renderPage(pdfFile(record), pageIndex, dpi) ?: return@withPermit null
+                synchronized(thumbCache) { thumbCache[key] = bmp }
+                bmp
+            }
         }
 
     // ---- PDF-page editing (mvp-7) ----

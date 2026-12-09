@@ -32,14 +32,19 @@ object LanguageManager {
     fun localeFor(tag: String): Locale =
         if (tag == ENGLISH) Locale.ENGLISH else Locale("ar", "EG")
 
-    /** Returns a context with the saved (or default) locale applied. */
-    fun wrap(context: Context): Context {
+    /** Builds a Configuration with the saved (or default) locale and layout direction applied. */
+    fun overrideConfig(context: Context): Configuration {
         val locale = localeFor(currentTag(context))
         Locale.setDefault(locale)
-        val config = Configuration(context.resources.configuration)
-        config.setLocale(locale)
-        return context.createConfigurationContext(config)
+        return Configuration(context.resources.configuration).apply {
+            setLocale(locale)
+            setLayoutDirection(locale)
+        }
     }
+
+    /** Returns a context with the saved (or default) locale applied. */
+    fun wrap(context: Context): Context =
+        context.createConfigurationContext(overrideConfig(context))
 
     /** Persists the choice and restarts the activity in the new locale. */
     fun setLanguage(activity: Activity, tag: String) {

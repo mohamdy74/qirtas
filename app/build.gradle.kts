@@ -145,6 +145,7 @@ dependencies {
     // App lock: BiometricPrompt (fingerprint) + own PIN pad.
     // (FragmentActivity itself comes from androidx.fragment:fragment,
     // pulled in transitively by biometric — no fragment-ktx needed.)
+    implementation("androidx.fragment:fragment:1.6.2")
     implementation("androidx.biometric:biometric:1.1.0")
     // QR/barcode detection (v1 batch 3): ZXing core is pure Java,
     // fully offline, no Play services (ML Kit's barcode model downloads

@@ -219,7 +219,7 @@ object FilterPipeline {
         val std = MatOfDouble()
         Core.meanStdDev(gray, mean, std)
         val uniform = std.get(0, 0)[0] < 12.0
-        gray.release()
+        gray.release(); mean.release(); std.release()
         return uniform
     }
 
@@ -430,26 +430,38 @@ object FilterPipeline {
         val half = windowSize / 2
         val rows = gray.rows()
         val cols = gray.cols()
-        val out = Mat.zeros(rows, cols, CvType.CV_8U)
+        val intCols = cols + 1
+        val intArr = DoubleArray((rows + 1) * intCols)
+        val intSqArr = DoubleArray((rows + 1) * intCols)
+        val grayArr = ByteArray(rows * cols)
+        integral.get(0, 0, intArr)
+        integralSq.get(0, 0, intSqArr)
+        gray.get(0, 0, grayArr)
+        val outArr = ByteArray(rows * cols)
         for (y in 0 until rows) {
             val y0 = maxOf(0, y - half)
             val y1 = minOf(rows - 1, y + half)
+            val rowOff0 = y0 * intCols
+            val rowOff1 = (y1 + 1) * intCols
+            val gRow = y * cols
             for (x in 0 until cols) {
                 val x0 = maxOf(0, x - half)
                 val x1 = minOf(cols - 1, x + half)
                 val area = ((x1 - x0 + 1) * (y1 - y0 + 1)).toDouble()
-                val sum = integral.get(y1 + 1, x1 + 1)[0] - integral.get(y0, x1 + 1)[0] -
-                    integral.get(y1 + 1, x0)[0] + integral.get(y0, x0)[0]
-                val sumSq = integralSq.get(y1 + 1, x1 + 1)[0] - integralSq.get(y0, x1 + 1)[0] -
-                    integralSq.get(y1 + 1, x0)[0] + integralSq.get(y0, x0)[0]
+                val sum = intArr[rowOff1 + x1 + 1] - intArr[rowOff0 + x1 + 1] -
+                    intArr[rowOff1 + x0] + intArr[rowOff0 + x0]
+                val sumSq = intSqArr[rowOff1 + x1 + 1] - intSqArr[rowOff0 + x1 + 1] -
+                    intSqArr[rowOff1 + x0] + intSqArr[rowOff0 + x0]
                 val mean = sum / area
                 val variance = (sumSq / area - mean * mean).coerceAtLeast(0.0)
                 val std = sqrt(variance)
                 val threshold = mean * (1.0 + k * (std / r - 1.0))
-                val pixel = gray.get(y, x)[0]
-                out.put(y, x, if (pixel > threshold) 255.0 else 0.0)
+                val pixel = grayArr[gRow + x].toInt() and 0xFF
+                outArr[gRow + x] = if (pixel > threshold) (-1).toByte() else 0
             }
         }
+        val out = Mat(rows, cols, CvType.CV_8U)
+        out.put(0, 0, outArr)
         out.copyTo(dst)
         integral.release(); integralSq.release(); out.release()
     }
@@ -696,7 +708,6 @@ object FilterPipeline {
         val cy = rows / 2.0
         // 1. Reject text-line frequencies and their harmonics.
         val fy = kotlin.math.abs(py - cy)
-        val lineSpacing = if (textLineFreqY > 0) 1.0 / textLineFreqY else Double.MAX_VALUE
         val harmonics = (1..4).map { it * textLineFreqY }
         for (h in harmonics) {
             if (kotlin.math.abs(fy - h) < 3.0) return false

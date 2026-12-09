@@ -7,6 +7,8 @@ import android.graphics.BitmapFactory
 import android.provider.MediaStore
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -64,6 +66,7 @@ import java.io.File
  * export (saved-signature library), smart-receipt "add to expenses".
  * Everything local; the only network-free share path is the OS share sheet.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DocumentScreen(
     docId: String,
@@ -137,15 +140,17 @@ fun DocumentScreen(
         return texts
     }
 
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(title)
         // Folder picker (v1).
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
                 selected = folderId == null,
                 onClick = {
@@ -166,9 +171,9 @@ fun DocumentScreen(
             }
         }
         // Tags (v1).
-        Row(
+        FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Alignment.CenterVertically
         ) {
             tags.forEach { tag ->
                 FilterChip(
@@ -375,16 +380,19 @@ fun DocumentScreen(
             }
         }, modifier = Modifier.height(48.dp)) { Text(stringResource(R.string.share_pdf_button), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
         if (status.isNotEmpty()) Text(status)
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(pages, key = { it.id }) { page ->
+        }
+        }
+        items(pages, key = { it.id }) { page ->
                 // Display-size only: the row decodes its own page scaled
                 // to at most ~1024 px on the longest side and recycles it
                 // when the row leaves composition. Only visible rows hold
                 // a bitmap; full-res decode stays in OCR/export paths.
-                var bmp by remember(page.id) { mutableStateOf<Bitmap?>(null) }
-                LaunchedEffect(page.id) {
+                val pageFile = viewModel.pageFile(page)
+                val fileVersion = pageFile.lastModified()
+                var bmp by remember(page.id, fileVersion) { mutableStateOf<Bitmap?>(null) }
+                LaunchedEffect(page.id, fileVersion) {
                     val decoded = withContext(Dispatchers.IO) {
-                        decodeScaled(viewModel.pageFile(page))
+                        decodeScaled(pageFile)
                     }
                     if (decoded != null) {
                         val old = bmp
@@ -392,7 +400,7 @@ fun DocumentScreen(
                         old?.recycle()
                     }
                 }
-                DisposableEffect(page.id) {
+                DisposableEffect(page.id, fileVersion) {
                     onDispose { bmp?.recycle() }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -423,8 +431,9 @@ fun DocumentScreen(
                     if (page.ocrText.isNotEmpty()) Text(page.ocrText)
                 }
             }
+        item {
+            Button(onClick = onBack) { Text(stringResource(R.string.back)) }
         }
-        Button(onClick = onBack) { Text(stringResource(R.string.back)) }
     }
 }
 

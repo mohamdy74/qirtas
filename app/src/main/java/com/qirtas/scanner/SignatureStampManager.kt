@@ -78,7 +78,7 @@ object SignatureStampManager {
 
     /** Saves a new signature PNG + index entry. Returns the saved entry. */
     fun saveSignature(context: Context, bitmap: Bitmap, name: String): SavedSignature {
-        val id = System.currentTimeMillis()
+        val id = java.util.UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
         FileOutputStream(signatureFile(context, id)).use {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
         }

@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,10 +44,17 @@ fun QuickPreviewDialog(
 ) {
     var thumb by remember { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(record.id) {
-        // OOM fix (2026-12-09): 96 dpi, not 150 — the dialog shows the
-        // page at 220 dp tall, and a 150-dpi entry costs 8.7 MB in the
-        // shared 16-entry thumbnail cache vs 3.6 MB at 96 dpi.
-        thumb = viewModel.renderThumbnail(record, 0)
+        val src = viewModel.renderThumbnail(record, 0)
+        val copy = src?.takeIf { !it.isRecycled }
+            ?.copy(Bitmap.Config.ARGB_8888, false)
+        if (copy != null) {
+            val old = thumb
+            thumb = copy
+            old?.recycle()
+        }
+    }
+    DisposableEffect(record.id) {
+        onDispose { thumb?.recycle(); thumb = null }
     }
     val context = LocalContext.current
     val meta = pdfMeta(context, record)

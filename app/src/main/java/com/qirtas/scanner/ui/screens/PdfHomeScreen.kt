@@ -114,6 +114,7 @@ fun PdfHomeScreen(
     onScanClick: () -> Unit,
     onViewAllFiles: () -> Unit,
     onReviewFirstPage: (Long) -> Unit = {},
+    onOpenPdfDetail: (Long) -> Unit = onPdfClick,
     pdfViewModel: PdfViewModel = viewModel(),
     scannerViewModel: ScannerViewModel = viewModel()
 ) {
@@ -144,10 +145,14 @@ fun PdfHomeScreen(
                 } else {
                     // PDF: render the first page, then OCR it.
                     val tmp = File(context.cacheDir, "ocr-source.pdf")
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        tmp.outputStream().use { input.copyTo(it) }
+                    try {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            tmp.outputStream().use { input.copyTo(it) }
+                        }
+                        PdfTools.renderPage(tmp, 0, 150f)
+                    } finally {
+                        tmp.delete()
                     }
-                    PdfTools.renderPage(tmp, 0, 150f)
                 }
             } catch (e: OutOfMemoryError) {
                 null
@@ -211,7 +216,7 @@ fun PdfHomeScreen(
         if (uri == null) return
         scope.launch {
             val record = pdfViewModel.importSinglePdf(uri)
-            if (record != null) onPdfClick(record.id)
+            if (record != null) onOpenPdfDetail(record.id)
             else status = context.getString(R.string.status_import_failed)
         }
     }

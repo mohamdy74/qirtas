@@ -3,6 +3,9 @@ package com.qirtas.scanner
 import android.content.Context
 import androidx.biometric.BiometricManager
 import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 /**
  * Fingerprint / PIN app lock (v1, local only).
@@ -54,12 +57,27 @@ object AppLockManager {
 
     fun setPin(context: Context, pin: String) {
         require(pin.length == 4 && pin.all { it.isDigit() }) { "PIN must be exactly 4 digits" }
-        prefs(context).edit().putString(KEY_PIN_HASH, sha256(pin)).apply()
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val derived = pbkdf2(pin, salt)
+        val encoded = "${salt.toHex()}:${derived.toHex()}"
+        prefs(context).edit().putString(KEY_PIN_HASH, encoded).apply()
     }
 
     fun verifyPin(context: Context, pin: String): Boolean {
         val stored = prefs(context).getString(KEY_PIN_HASH, null) ?: return false
-        return sha256(pin) == stored
+        val colon = stored.indexOf(':')
+        if (colon > 0) {
+            val salt = hexToBytes(stored.substring(0, colon)) ?: return false
+            val expected = hexToBytes(stored.substring(colon + 1)) ?: return false
+            val actual = pbkdf2(pin, salt)
+            return MessageDigest.isEqual(actual, expected)
+        }
+        // Legacy unsalted SHA-256 migration: verify once and upgrade to salted PBKDF2.
+        if (sha256(pin) == stored) {
+            setPin(context, pin)
+            return true
+        }
+        return false
     }
 
     fun isBiometricEnabled(context: Context): Boolean =
@@ -74,8 +92,30 @@ object AppLockManager {
             BiometricManager.Authenticators.BIOMETRIC_STRONG
         ) == BiometricManager.BIOMETRIC_SUCCESS
 
+    private fun pbkdf2(pin: String, salt: ByteArray): ByteArray {
+        val spec = PBEKeySpec(pin.toCharArray(), salt, 65536, 256)
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+
+    private fun hexToBytes(hex: String): ByteArray? {
+        if (hex.length % 2 != 0) return null
+        return try {
+            ByteArray(hex.length / 2) { i ->
+                hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+        } catch (_: NumberFormatException) {
+            null
+        }
+    }
+
     private fun sha256(input: String): String {
         val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-        return bytes.joinToString("") { "%02x".format(it) }
+        return bytes.toHex()
     }
 }

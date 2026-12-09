@@ -182,7 +182,11 @@ fun CameraScreen(
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     scope.launch {
                         val pageId = withContext(Dispatchers.IO) {
-                            viewModel.addCapturedPhoto(photoFile)
+                            try {
+                                viewModel.addCapturedPhoto(photoFile)
+                            } finally {
+                                photoFile.delete()
+                            }
                         }
                         onCaptured(pageId)
                     }
@@ -227,15 +231,21 @@ fun CameraScreen(
                                     val stable = prev != null && corners.zip(prev).all { (a, b) ->
                                         kotlin.math.hypot(a.x - b.x, a.y - b.y) < 20.0
                                     }
-                                    stableFrames = if (stable) stableFrames + 1 else 0
-                                    if (stableFrames >= 4) {
-                                        autoCaptured = true
-                                        takePhoto()
+                                    val nextStable = if (stable) stableFrames + 1 else 0
+                                    ContextCompat.getMainExecutor(context).execute {
+                                        stableFrames = nextStable
+                                        lastCorners = corners
+                                        if (nextStable >= 4 && !autoCaptured) {
+                                            autoCaptured = true
+                                            takePhoto()
+                                        }
                                     }
                                 } else {
-                                    stableFrames = 0
+                                    ContextCompat.getMainExecutor(context).execute {
+                                        stableFrames = 0
+                                        lastCorners = corners
+                                    }
                                 }
-                                lastCorners = corners
                                 bmp?.recycle()
                             }
                         }
@@ -312,13 +322,22 @@ fun CameraScreen(
                                 }
                                 cameraProvider.unbindAll()
                                 com.qirtas.scanner.diagnostics.Crumbs.mark("camera.bind.start")
-                                cameraProvider.bindToLifecycle(
-                                    lifecycleOwner,
-                                    CameraSelector.DEFAULT_BACK_CAMERA,
-                                    preview,
-                                    imageCapture,
-                                    analysis
-                                )
+                                if (autoCaptureEnabled) {
+                                    cameraProvider.bindToLifecycle(
+                                        lifecycleOwner,
+                                        CameraSelector.DEFAULT_BACK_CAMERA,
+                                        preview,
+                                        imageCapture,
+                                        analysis
+                                    )
+                                } else {
+                                    cameraProvider.bindToLifecycle(
+                                        lifecycleOwner,
+                                        CameraSelector.DEFAULT_BACK_CAMERA,
+                                        preview,
+                                        imageCapture
+                                    )
+                                }
                                 com.qirtas.scanner.diagnostics.Crumbs.mark("camera.bind.ok")
                             } catch (t: Throwable) {
                                 // CameraX init/bind failed on this device
