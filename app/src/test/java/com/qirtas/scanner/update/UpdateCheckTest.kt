@@ -37,6 +37,16 @@ class UpdateCheckTest {
     }
 
     @Test
+    fun `same release tag is not an update when the build matches`() {
+        // The tag embeds the versionCode ("v0.1.0-mvp-3") while the
+        // installed versionName is only "0.1.0-mvp": without the build
+        // the same release was reported as an update forever.
+        assertFalse(UpdateChecker.isNewer("0.1.0-mvp-3", "0.1.0-mvp", 3))
+        assertTrue(UpdateChecker.isNewer("0.1.0-mvp-4", "0.1.0-mvp", 3))
+        assertTrue(UpdateChecker.isNewer("0.1.0-mvp-3", "0.1.0-mvp", 2))
+    }
+
+    @Test
     fun `unparsable versions are never newer`() {
         assertFalse(UpdateChecker.isNewer("", "0.1.0-mvp"))
         assertFalse(UpdateChecker.isNewer("banana", "0.1.0-mvp"))
