@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -635,6 +636,7 @@ private fun SettingsPill(text: String) {
 }
 
 /** Signatures library management (Settings): list + create + rename + delete + stamp defaults. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SignatureLibrarySection() {
     val context = LocalContext.current
