@@ -334,10 +334,10 @@ private fun PageViewerContent(
 }
 
 /**
- * One full-screen page: renders on demand via [PdfViewModel.renderThumbnail]
- * at 150 dpi and keeps a private copy of the cache bitmap (same pattern
- * as the PdfDetailScreen rows — the cache owns its bitmap, the copy is
- * recycled when the page leaves composition). An edited page (mvp-7)
+ * One full-screen page: renders on demand via [PdfViewModel.renderPageForViewer]
+ * at 150 dpi. The viewer owns the returned bitmap, which is never recycled
+ * while displayed (dropping the reference when the page leaves composition
+ * lets the GC reclaim it). An edited page (mvp-7)
  * prefers its edit file (bounded full decode) over the render, with the
  * same rotation applied on top; a missing edit file falls back to the
  * render, never blank.
@@ -363,8 +363,8 @@ private fun ViewerPage(
             else null
         } else null
         val bitmap = editedCopy ?: run {
-            val src = viewModel.renderThumbnail(record, page, dpi = 150f)
-            // The cache bitmap is used unrotated; rotation is applied via graphicsLayer below.
+            val src = viewModel.renderPageForViewer(record, page, dpi = 150f)
+            // The viewer bitmap is used unrotated; rotation is applied via graphicsLayer below.
             src?.takeIf { !it.isRecycled }
         }
         if (bitmap != null) {
