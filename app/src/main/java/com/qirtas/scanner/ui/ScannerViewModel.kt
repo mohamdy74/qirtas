@@ -585,7 +585,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
     private fun writeBackupToDestination(app: Application, tmp: File, fileName: String): Boolean {
         val prefs = com.qirtas.scanner.backup.BackupPrefs
         // Custom folder first (falls through to the app folder on any failure).
-        if (prefs.getMode(app) == prefs.Mode.CUSTOM_FOLDER) {
+        if (prefs.getMode(app) == com.qirtas.scanner.backup.BackupPrefs.Mode.CUSTOM_FOLDER) {
             val treeUri = prefs.getTreeUri(app)
             if (treeUri != null) {
                 try {
