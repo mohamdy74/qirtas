@@ -15,6 +15,5 @@
             android:targetClass="com.qirtas.scanner.MainActivity">
             <extra android:name="qirtas_action" android:value="scan" />
         </intent>
-        <categories android:name="android.shortcut.conversation" />
     </shortcut>
 </shortcuts>
