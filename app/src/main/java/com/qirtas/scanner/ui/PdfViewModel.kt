@@ -1094,7 +1094,7 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         return withContext(Dispatchers.IO) {
             thumbMutex.withLock {
                 val file = pdfFile(record)
-                val renderer = openThumbRenderer(file)
+                val renderer = openThumbRenderer(record)
                 if (renderer != null) {
                     try {
                         val page = renderer.openPage(pageIndex)
