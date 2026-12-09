@@ -695,8 +695,8 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Saves a processed bitmap over the page file (P0-3: atomic replace). */
-    fun saveProcessedBitmap(page: Page, bitmap: Bitmap, presetName: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+    suspend fun saveProcessedBitmap(page: Page, bitmap: Bitmap, presetName: String) {
+        withContext(Dispatchers.IO) {
             if (writeJpegAtomically(bitmap, pageFile(page))) {
                 dao.updatePage(page.copy(filter = presetName))
             } else {
