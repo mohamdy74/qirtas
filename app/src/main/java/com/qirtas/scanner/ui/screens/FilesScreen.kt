@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items as lazyListItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -365,9 +366,9 @@ fun FilesScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                // Fully qualified: the grid's `items` (lazy.grid) is
-                // already imported, and both are named `items`.
-                androidx.compose.foundation.lazy.items(ordered, key = { it.id }) { record ->
+                // `items` is already imported for the grid
+                // (lazy.grid); the list's `items` comes in aliased.
+                lazyListItems(ordered, key = { it.id }) { record ->
                     FileRow(
                         record = record,
                         viewModel = viewModel,
