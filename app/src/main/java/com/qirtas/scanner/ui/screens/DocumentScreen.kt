@@ -173,7 +173,7 @@ fun DocumentScreen(
         // Tags (v1).
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Alignment.CenterVertically
+            verticalArrangement = Arrangement.Center
         ) {
             tags.forEach { tag ->
                 FilterChip(
