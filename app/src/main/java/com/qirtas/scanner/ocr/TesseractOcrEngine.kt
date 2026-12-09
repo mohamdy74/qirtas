@@ -132,10 +132,10 @@ class TesseractOcrEngine(context: Context) : OcrEngine {
             // OSD pass (its own instance — PSM_OSD_ONLY stays there).
             try {
                 val osdApi = apiFor("osd")
-                osdApi.setPageSegMode(TessBaseAPI.PageSegMode.PSM_OSD_ONLY)
-                osdApi.setImage(soft)
-                val osdText = osdApi.utF8Text ?: ""
-                osdApi.clear()
+                osdApi?.setPageSegMode(TessBaseAPI.PageSegMode.PSM_OSD_ONLY)
+                osdApi?.setImage(soft)
+                val osdText = osdApi?.utF8Text ?: ""
+                osdApi?.clear()
                 val match = Regex("Orientation in degrees:\\s*(\\d+)").find(osdText)
                 val degrees = match?.groupValues?.get(1)?.toIntOrNull()
                 if (degrees != null && degrees in setOf(0, 90, 180, 270)) return degrees
@@ -158,15 +158,15 @@ class TesseractOcrEngine(context: Context) : OcrEngine {
                 val rotated = if (degrees == 0) small else rotateBitmap(small, degrees)
                 try {
                     val engApi = apiFor("eng")
-                    engApi.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO)
-                    engApi.setImage(rotated)
-                    engApi.utF8Text
-                    val conf = engApi.meanConfidence()
+                    engApi?.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO)
+                    engApi?.setImage(rotated)
+                    engApi?.utF8Text
+                    val conf = engApi?.meanConfidence() ?: -1
                     if (conf > bestConfidence) {
                         bestConfidence = conf
                         bestDegrees = degrees
                     }
-                    engApi.clear()
+                    engApi?.clear()
                 } catch (e: Exception) {
                     // This rotation failed — keep the best so far.
                 } finally {
