@@ -331,13 +331,10 @@ private fun PagePreviewCell(
         val copy = src?.takeIf { !it.isRecycled }
             ?.copy(Bitmap.Config.ARGB_8888, false)
         if (copy != null) {
-            val old = thumb
+            // Never recycle a displayed bitmap (see PdfDetailScreen):
+            // dropping the reference lets the GC reclaim the pixels.
             thumb = copy
-            old?.recycle()
         }
-    }
-    DisposableEffect(pageIndex) {
-        onDispose { thumb?.recycle() }
     }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,

@@ -395,13 +395,11 @@ fun DocumentScreen(
                         decodeScaled(pageFile)
                     }
                     if (decoded != null) {
-                        val old = bmp
+                        // Never recycle a displayed bitmap (see
+                        // PdfDetailScreen): dropping the reference
+                        // lets the GC reclaim the pixels.
                         bmp = decoded
-                        old?.recycle()
                     }
-                }
-                DisposableEffect(page.id, fileVersion) {
-                    onDispose { bmp?.recycle() }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     bmp?.takeIf { !it.isRecycled }?.let { pageBmp ->
