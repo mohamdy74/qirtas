@@ -905,6 +905,7 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val scale = PDF_EDIT_MAX_SIDE.toFloat() / longest
                 val down = Bitmap.createScaledBitmap(
+                    bmp,
                     (bmp.width * scale).toInt().coerceAtLeast(1),
                     (bmp.height * scale).toInt().coerceAtLeast(1),
                     true
