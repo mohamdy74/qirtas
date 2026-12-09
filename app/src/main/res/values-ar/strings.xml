@@ -38,7 +38,6 @@
     <string name="camera_permission_settings">فتح الإعدادات</string>
     <string name="camera_unavailable">الكاميرا غير متاحة على هذا الجهاز.</string>
     <!-- Phase 1: PDF toolkit -->
-    <string name="import_pdf">استيراد PDF</string>
     <string name="import_images">تحويل الصور إلى PDF</string>
     <string name="search_pdfs">ابحث في ملفات PDF…</string>
     <string name="empty_pdfs">لا توجد ملفات PDF بعد — استورد ملفًا، أو حوّل الصور إلى PDF.</string>
@@ -102,7 +101,6 @@
     <string name="status_split_saved">تم حفظ الجزء باسم %1$s</string>
     <string name="status_split_failed">فشل التقسيم</string>
     <string name="status_split_all">تم التقسيم إلى %1$d ملف</string>
-    <string name="status_compressed_saved">تم حفظ النسخة المضغوطة باسم %1$s</string>
     <string name="status_compress_failed">فشل الضغط</string>
     <string name="status_protected_saved">تم حفظ النسخة المحمية باسم %1$s</string>
     <string name="status_protect_failed">فشلت الحماية</string>
@@ -349,4 +347,23 @@
     <string name="update_download_button">تنزيل</string>
     <string name="update_later_button">لاحقًا</string>
     <string name="update_privacy_note">الخصوصية: التحقق من التحديثات يقرأ فقط قائمة الإصدارات العامة على GitHub. مستنداتك لا تغادر هذا الجهاز أبدًا.</string>
+    <!-- mvp-7: CamScanner parity (preview / viewer / detail / re-edit / files) -->
+    <string name="preview_edit">تعديل</string>
+    <string name="preview_sign">توقيع</string>
+    <string name="preview_menu">خيارات إضافية</string>
+    <string name="files_sort_by_date">حسب التاريخ</string>
+    <string name="files_sort_by_name">حسب الاسم</string>
+    <string name="files_sort_by_size">حسب الحجم</string>
+    <string name="files_list_view">عرض القائمة</string>
+    <string name="files_grid_view">عرض الشبكة</string>
+    <string name="files_select_all">تحديد الكل</string>
+    <string name="files_deselect_all">إلغاء التحديد</string>
+    <string name="files_delete">حذف</string>
+    <string name="docedit_edit_page">تعديل الصفحة</string>
+    <string name="detail_open_page">فتح</string>
+    <string name="live_tap_hint">اضغط على صفحة لفتحها · واضغط مطوّلًا لتحديدها</string>
+    <string name="live_no_visible_pages">كل الصفحات محذوفة في هذه النسخة</string>
+    <string name="pdfedit_title">تعديل صفحة PDF</string>
+    <string name="pdfedit_edit_page">تعديل الصفحة</string>
+    <string name="pdfedit_edited_badge">معدَّلة</string>
 </resources>
