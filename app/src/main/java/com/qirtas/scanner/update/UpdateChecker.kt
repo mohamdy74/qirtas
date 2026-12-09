@@ -139,15 +139,20 @@ object UpdateChecker {
         if (latestSuffix != null && currentSuffix == null) return false
         if (latestSuffix == null && currentSuffix == null) return false
         // Both suffixed: compare the pre-release label, then the build number.
-        val (latestPre, latestBuild) = splitSuffix(latestSuffix)
-        val (currentPre, currentBuildFromSuffix) = splitSuffix(currentSuffix)
+        // Both suffixes are non-null here (the three early returns above
+        // exclude every combination with a null); the compiler cannot
+        // prove it from the compound conditions, so bind them explicitly.
+        val latestSfx = latestSuffix ?: return false
+        val currentSfx = currentSuffix ?: return false
+        val (latestPre, latestBuild) = splitSuffix(latestSfx)
+        val (currentPre, currentBuildFromSuffix) = splitSuffix(currentSfx)
         if (latestPre != currentPre) {
             // One is a pure build number and the other a label: keep the
             // old lexical/numeric comparison on the full suffixes.
-            val latestNum = latestSuffix.toIntOrNull()
-            val currentNum = currentSuffix.toIntOrNull()
+            val latestNum = latestSfx.toIntOrNull()
+            val currentNum = currentSfx.toIntOrNull()
             if (latestNum != null && currentNum != null) return latestNum > currentNum
-            return latestSuffix > currentSuffix
+            return latestSfx > currentSfx
         }
         val installedBuild = currentBuildFromSuffix ?: currentBuild
         return (latestBuild ?: 0) > installedBuild
