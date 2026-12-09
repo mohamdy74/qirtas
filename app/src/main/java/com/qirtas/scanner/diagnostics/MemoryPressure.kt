@@ -10,7 +10,7 @@ import android.os.Debug
  *
  * 1. A releaser registry: any cache that can be rebuilt on demand
  *    (e.g. PdfViewModel's thumbnail cache) registers a callback that
- *    DROPS ITS REFERENCES on memory pressure. Releasers must NEVER
+ *    DROPS ITS REFERENCES on memory pressure (the trim level tells it how much to drop). Releasers must NEVER
  *    recycle a bitmap — a visible card may still be drawing the
  *    cache-owned bitmap, and recycling it mid-draw crashes with
  *    "Canvas: trying to use a recycled bitmap" (PdfViewModel P0-2).
@@ -24,17 +24,17 @@ import android.os.Debug
  */
 object MemoryPressure {
 
-    private val releasers = mutableListOf<() -> Unit>()
+    private val releasers = mutableListOf<(Int) -> Unit>()
 
-    /** Registers a drop-references releaser (see the class doc) and returns an unregister callback. */
+    /** Registers a level-aware drop-references releaser (see the class doc) and returns an unregister callback. */
     @Synchronized
-    fun register(releaser: () -> Unit): () -> Unit {
+    fun register(releaser: (Int) -> Unit): () -> Unit {
         releasers.add(releaser)
         return { unregister(releaser) }
     }
 
     @Synchronized
-    fun unregister(releaser: () -> Unit) {
+    fun unregister(releaser: (Int) -> Unit) {
         releasers.remove(releaser)
     }
 
@@ -42,13 +42,13 @@ object MemoryPressure {
     @Synchronized
     fun releaserCount(): Int = releasers.size
 
-    /** Runs every registered releaser, best effort, never throws. */
+    /** Runs every registered releaser with the given trim level, best effort, never throws. */
     @Synchronized
-    fun releaseAll() {
+    fun release(level: Int) {
         val copy = releasers.toList()
         for (releaser in copy) {
             try {
-                releaser()
+                releaser(level)
             } catch (_: Exception) {
             }
         }

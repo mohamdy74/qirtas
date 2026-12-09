@@ -1,11 +1,16 @@
 package com.qirtas.scanner.ui
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
+import android.util.LruCache
 import android.net.Uri
 import android.provider.MediaStore
+import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.OneTimeWorkRequestBuilder
@@ -14,6 +19,7 @@ import androidx.work.WorkManager
 import com.qirtas.scanner.R
 import com.qirtas.scanner.data.DatabaseProvider
 import com.qirtas.scanner.data.PdfFile
+import com.qirtas.scanner.pdf.Bookmark
 import com.qirtas.scanner.pdf.LongOperation
 import com.qirtas.scanner.pdf.MemoryGuard
 import com.qirtas.scanner.pdf.MemoryLimits
@@ -186,6 +192,9 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: IOException) {
             _notice.value = getApplication<Application>().getString(R.string.pdf_corrupt)
             null
+        } catch (e: OutOfMemoryError) {
+            _notice.value = getApplication<Application>().getString(R.string.status_pdf_failed)
+            null
         } catch (e: Exception) {
             _notice.value = getApplication<Application>().getString(R.string.status_pdf_failed)
             null
@@ -211,6 +220,9 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
             fallback
         } catch (e: IOException) {
             _notice.value = getApplication<Application>().getString(R.string.pdf_corrupt)
+            fallback
+        } catch (e: OutOfMemoryError) {
+            _notice.value = getApplication<Application>().getString(R.string.status_pdf_failed)
             fallback
         } catch (e: Exception) {
             _notice.value = getApplication<Application>().getString(R.string.status_pdf_failed)
@@ -250,29 +262,112 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
      * a requirement. Callers must still never recycle the returned
      * bitmap — the cache owns it.
      */
-    private val thumbCache = object : LinkedHashMap<Triple<Long, Int, Float>, Bitmap>(
-        MemoryLimits.THUMBNAIL_CACHE_MAX_ENTRIES, 0.75f, true
-    ) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Triple<Long, Int, Float>, Bitmap>): Boolean =
-            size > MemoryLimits.THUMBNAIL_CACHE_MAX_ENTRIES
+        // P0: two-tier thumbnail cache. L1 is a byte-bounded LruCache; L2 is a
+    // disk JPEG cache under cacheDir/thumbs/<pdfId>_<lastModified>/.
+    private val thumbCacheMaxBytes: Int =
+        minOf(32 * 1024 * 1024, (Runtime.getRuntime().maxMemory() / 16).toInt())
+
+    private val thumbCache = object : LruCache<String, Bitmap>(thumbCacheMaxBytes) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    private val renderSemaphore = Semaphore(2)
+    fun trimThumbnailCache(level: Int) {
+        when (level) {
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> thumbCache.trimToSize(thumbCacheMaxBytes / 2)
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE,
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> thumbCache.trimToSize((thumbCacheMaxBytes * 3) / 4)
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+            ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> thumbCache.evictAll()
+        }
+    }
+
+    fun clearThumbnailCache() = thumbCache.evictAll()
+
+    // P0: working edit state for the detail grid and the viewer, keyed by pdfId.
+    // It lives here (in memory), never in a Bundle: order / rotations /
+    // deleted / edited pages / bookmarks can hold 500 entries, which would
+    // exceed the Binder transaction limit if passed through savedStateHandle
+    // or rememberSaveable. The screens read it via pdfEditState(pdfId).
+    class PdfEditState {
+        val order = mutableStateOf<List<Int>>(emptyList())
+        val rotations = mutableStateOf<Map<Int, Int>>(emptyMap())
+        val deleted = mutableStateOf<Set<Int>>(emptySet())
+        val editedPages = mutableStateOf<Map<Int, String>>(emptyMap())
+        val bookmarks = mutableStateOf<List<Bookmark>>(emptyList())
+    }
+
+    private val pdfEditStates = HashMap<String, PdfEditState>()
+
+    fun pdfEditState(pdfId: String): PdfEditState =
+        pdfEditStates.getOrPut(pdfId) { PdfEditState() }
+
+    // Native PdfRenderer session: PdfRenderer allows only one open page at a
+    // time, so all rendering is serialized by thumbMutex. The session is
+    // opened once per active document and closed in onCleared() and whenever
+    // the active record changes.
+    private val thumbMutex = Mutex()
+    private var thumbPfd: ParcelFileDescriptor? = null
+    private var thumbRenderer: PdfRenderer? = null
+    private var thumbRendererId: Long? = null
+    private var thumbRendererModified: Long? = null
+
+    private fun thumbLastModified(record: PdfFile): Long = try {
+        pdfFile(record).lastModified()
+    } catch (e: Exception) {
+        0L
+    }
+
+    private fun thumbKey(record: PdfFile, pageIndex: Int): String =
+        record.id.toString() + "_" + thumbLastModified(record) + "_" + pageIndex
+
+    private fun thumbFile(record: PdfFile, pageIndex: Int): File {
+        val dir = File(getApplication<Application>().cacheDir, "thumbs/" + record.id + "_" + thumbLastModified(record))
+        if (!dir.exists()) dir.mkdirs()
+        return File(dir, "p_" + pageIndex + ".jpg")
+    }
+
+    private fun openThumbRenderer(record: PdfFile): PdfRenderer? {
+        val modified = thumbLastModified(record)
+        if (thumbRenderer != null && thumbRendererId == record.id && thumbRendererModified == modified) {
+            return thumbRenderer
+        }
+        closeThumbRenderer()
+        return try {
+            val pfd = ParcelFileDescriptor.open(pdfFile(record), ParcelFileDescriptor.MODE_READ_ONLY)
+            val renderer = PdfRenderer(pfd)
+            thumbPfd = pfd
+            thumbRenderer = renderer
+            thumbRendererId = record.id
+            thumbRendererModified = modified
+            renderer
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun closeThumbRenderer() {
+        try { thumbRenderer?.close() } catch (e: Exception) { }
+        try { thumbPfd?.close() } catch (e: Exception) { }
+        thumbRenderer = null
+        thumbPfd = null
+        thumbRendererId = null
+        thumbRendererModified = null
+    }
     private var unregisterMemoryPressure: (() -> Unit)? = null
 
     init {
         refresh()
         purgeExpiredTrash()
-        // OOM fix (2026-12-09): drop the thumbnail cache's references
-        // on memory pressure so the bitmaps become GC-able. NEVER
-        // recycle here — a visible card may still be drawing a
-        // cache-owned bitmap (P0-2); dropping the reference is enough.
-        unregisterMemoryPressure = com.qirtas.scanner.diagnostics.MemoryPressure.register {
-            synchronized(thumbCache) { thumbCache.clear() }
+        // P0: on memory pressure, trim the thumbnail cache gradually
+        // (never clear it on light/moderate pressure, never recycle -
+        // a visible card may still be drawing a cache-owned bitmap).
+        unregisterMemoryPressure = com.qirtas.scanner.diagnostics.MemoryPressure.register { level ->
+            trimThumbnailCache(level)
         }
     }
 
     override fun onCleared() {
+        closeThumbRenderer()
         super.onCleared()
         unregisterMemoryPressure?.invoke()
         unregisterMemoryPressure = null
@@ -870,23 +965,105 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Renders a page thumbnail (cached). The cache key includes the
-     *  dpi: a page cached at 96 dpi (Files grid) must not be served
-     *  to a caller asking for 150 dpi (full-screen viewer), and vice
-     *  versa. The cache never recycles entries (P0-2), so the returned
-     *  bitmap stays valid while cached; caller must still NOT recycle
-     *  it — the cache owns it. */
-    suspend fun renderThumbnail(record: PdfFile, pageIndex: Int, dpi: Float = 96f): Bitmap? =
-        withContext(Dispatchers.IO) {
-            val key = Triple(record.id, pageIndex, dpi)
-            synchronized(thumbCache) { thumbCache[key] }?.let { return@withContext it }
-            renderSemaphore.withPermit {
-                synchronized(thumbCache) { thumbCache[key] }?.let { return@withPermit it }
-                val bmp = PdfTools.renderPage(pdfFile(record), pageIndex, dpi) ?: return@withPermit null
-                synchronized(thumbCache) { thumbCache[key] = bmp }
-                bmp
+     * Renders a page thumbnail (cached). The cache key is the document
+     * id, its lastModified and the page index, so an edited document
+     * never serves a stale thumbnail. The cache never recycles entries
+     * (P0-2), so the returned bitmap stays valid while cached; caller
+     * must still NOT recycle it — the cache owns it. */
+        suspend fun renderThumbnail(record: PdfFile, pageIndex: Int, dpi: Float = 96f): Bitmap? {
+        val key = thumbKey(record, pageIndex)
+        thumbCache.get(key)?.let { return it }
+        // L2: disk cache (decoded on IO as RGB_565, then promoted to L1).
+        val diskBitmap = withContext(Dispatchers.IO) {
+            try {
+                val file = thumbFile(record, pageIndex)
+                if (file.exists()) {
+                    val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+                    BitmapFactory.decodeFile(file.absolutePath, opts)?.also { thumbCache.put(key, it) }
+                } else null
+            } catch (e: Exception) {
+                null
             }
         }
+        if (diskBitmap != null) return diskBitmap
+        // Render via the native PdfRenderer session, serialized by thumbMutex.
+        // Pages that scrolled off-screen while waiting are not rendered.
+        return try {
+            currentCoroutineContext().ensureActive()
+            withContext(Dispatchers.IO) {
+                thumbMutex.withLock {
+                    currentCoroutineContext().ensureActive()
+                    thumbCache.get(key)?.let { return@withLock it }
+                    renderThumbnailLocked(record, pageIndex, key, dpi)
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    // Synchronous L1-only read for grid cells: never does IO or rendering.
+    fun peekThumbnail(record: PdfFile, pageIndex: Int): Bitmap? {
+        return thumbCache.get(thumbKey(record, pageIndex))
+    }
+
+    // Must be called with thumbMutex held, on Dispatchers.IO.
+    private fun renderThumbnailLocked(record: PdfFile, pageIndex: Int, key: String, dpi: Float): Bitmap? {
+        val rendered = try {
+            val renderer = openThumbRenderer(record) ?: return null
+            if (pageIndex < 0 || pageIndex >= renderer.pageCount) return null
+            val page = renderer.openPage(pageIndex)
+            try {
+                val maxSide = 400
+                val scale = maxSide.toFloat() / maxOf(page.width, page.height).toFloat()
+                val width = maxOf(1, (page.width * scale).toInt())
+                val height = maxOf(1, (page.height * scale).toInt())
+                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
+                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                bitmap
+            } finally {
+                page.close()
+            }
+        } catch (e: Exception) {
+            null
+        }
+        var bitmap = rendered
+        if (bitmap == null) {
+            // Fallback: PdfBox, for password-protected or corrupt PDFs.
+            bitmap = try {
+                PdfTools.renderPage(pdfFile(record), pageIndex, dpi)
+            } catch (e: Exception) {
+                null
+            }
+        }
+        val source = bitmap ?: return null
+        // Keep the cache bounded: downscale the PdfBox fallback to maxSide 400.
+        val finalBitmap = if (maxOf(source.width, source.height) > 400) {
+            val scale = 400f / maxOf(source.width, source.height).toFloat()
+            val scaled = Bitmap.createScaledBitmap(
+                source,
+                maxOf(1, (source.width * scale).toInt()),
+                maxOf(1, (source.height * scale).toInt()),
+                true
+            )
+            source.recycle()
+            scaled
+        } else {
+            source
+        }
+        try {
+            val file = thumbFile(record, pageIndex)
+            file.parentFile?.mkdirs()
+            java.io.FileOutputStream(file).use { out ->
+                finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            }
+        } catch (e: Exception) {
+        }
+        thumbCache.put(key, finalBitmap)
+        return finalBitmap
+    }
 
     // ---- PDF-page editing (mvp-7) ----
 

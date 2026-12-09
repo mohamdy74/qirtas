@@ -273,7 +273,7 @@ fun DocumentPreviewScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            items((0 until rec.pageCount).toList()) { pageIndex ->
+            items((0 until rec.pageCount).toList(), key = { it }) { pageIndex ->
                 PagePreviewCell(
                     record = rec,
                     pageIndex = pageIndex,
@@ -328,12 +328,11 @@ private fun PagePreviewCell(
         // ~170 dp wide, and a 150-dpi entry costs 8.7 MB in the shared
         // 16-entry thumbnail cache vs 3.6 MB at 96 dpi.
         val src = viewModel.renderThumbnail(record, pageIndex)
-        val copy = src?.takeIf { !it.isRecycled }
-            ?.copy(Bitmap.Config.ARGB_8888, false)
-        if (copy != null) {
+        val bmp = src?.takeIf { !it.isRecycled }
+        if (bmp != null) {
             // Never recycle a displayed bitmap (see PdfDetailScreen):
             // dropping the reference lets the GC reclaim the pixels.
-            thumb = copy
+            thumb = bmp
         }
     }
     Column(

@@ -54,13 +54,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.SavedStateHandle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,42 +93,18 @@ import com.qirtas.scanner.pdf.PdfAnnotations
 import com.qirtas.scanner.pdf.PdfPrint
 import com.qirtas.scanner.ui.PdfViewModel
 import com.qirtas.scanner.ui.bidiWrap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
-// P0-8: rememberSaveable savers for the workbench state (Map/Set/List
-// of custom types are not Bundle-saveable by default).
-private val rotationsSaver = Saver<Map<Int, Int>, List<Int>>(
-    save = { it.entries.flatMap { e -> listOf(e.key, e.value) } },
-    restore = { it.chunked(2).associate { (k, v) -> k to v } }
-)
-private val intSetSaver = Saver<Set<Int>, List<Int>>(
-    save = { it.toList() },
-    restore = { it.toSet() }
-)
-private val bookmarksSaver = Saver<List<com.qirtas.scanner.pdf.Bookmark>, List<String>>(
-    save = { list -> list.map { "${it.pageIndex}\u0001${it.title}" } },
-    restore = { list ->
-        list.map { s ->
-            val i = s.indexOf('\u0001')
-            com.qirtas.scanner.pdf.Bookmark(s.substring(i + 1), s.substring(0, i).toInt())
-        }
-    }
-)
+// rememberSaveable saver for the annotation position: the enum is
+// saved by name (a custom type, not Bundle-saveable by default).
 private val annotPositionSaver = Saver<PdfAnnotations.AnnotPosition, String>(
     save = { it.name },
     restore = { PdfAnnotations.AnnotPosition.valueOf(it) }
-)
-// PDF-page edits (mvp-7): page index → edit-file path ("<page>\u0001<path>").
-private val editedPagesSaver = Saver<Map<Int, String>, List<String>>(
-    save = { it.entries.map { (k, v) -> "$k\u0001$v" } },
-    restore = { list ->
-        list.mapNotNull { s ->
-            val i = s.indexOf('\u0001')
-            if (i < 0) null else s.substring(0, i).toIntOrNull()?.to(s.substring(i + 1))
-        }.toMap()
-    }
 )
 
 /**
@@ -141,8 +117,8 @@ private val editedPagesSaver = Saver<Map<Int, String>, List<String>>(
  * the full-screen viewer via [onPageClick] (a deleted page: tap only
  * selects it — deleted pages are excluded from the viewer); long-press
  * selects a page for the toolbar, long-press + drag reorders. The
- * viewer receives the working state (order / rotations / deleted)
- * through [onPageClick] and renders the working-state page, not the
+ * viewer reads the working state (order / rotations / deleted) from
+ * the PdfViewModel by pdfId and renders the working-state page, not
  * original. Arabic default, full RTL.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -151,18 +127,15 @@ fun PdfDetailScreen(
     pdfId: String,
     viewModel: PdfViewModel = viewModel(),
     // Viewer launch: the current record id (annotations write a NEW file,
-    // so the id can differ from the route's pdfId) + the working state,
-    // so the viewer renders the edited page, not the original.
+    // so the id can differ from the route's pdfId). The viewer reads the
+    // working state from the PdfViewModel by pdfId and renders the edited
+    // page, not the original.
     // [edited] is the page-edit map (mvp-7) — the viewer prefers the
     // edit file over the PDF render for those pages.
     onPageClick: (
         pdfId: String,
         page: Int,
-        order: List<Int>,
-        rotations: Map<Int, Int>,
-        deleted: Set<Int>,
-        edited: Map<Int, String>
-    ) -> Unit = { _, _, _, _, _, _ -> },
+    ) -> Unit = { _, _ -> },
     // PDF-page edit (mvp-7): opens ReviewScreen for one PDF page.
     // Receives the CURRENT record id (as onPageClick does); disabled
     // by the toolbar for deleted pages. Null until the coordinator wires it.
@@ -179,22 +152,18 @@ fun PdfDetailScreen(
     var status by remember { mutableStateOf("") }
 
     // Working page state (edits apply on "Save edited copy").
-    // P0-8: rememberSaveable — rotation recreates the composition and
-    // plain remember{} would wipe an in-progress reorder/rotate/delete.
-    var order by rememberSaveable { mutableStateOf<List<Int>>(emptyList()) }
-    var rotations by rememberSaveable(stateSaver = rotationsSaver) {
-        mutableStateOf<Map<Int, Int>>(emptyMap())
-    }
-    var deleted by rememberSaveable(stateSaver = intSetSaver) {
-        mutableStateOf<Set<Int>>(emptySet())
-    }
+    // It lives in the PdfViewModel (keyed by pdfId): it survives rotation
+    // and the viewer reads the same state, and it never enters a Bundle,
+// so a 500-page reorder/rotate/delete cannot hit the Binder limit.
+    val editState = viewModel.pdfEditState(pdfId)
+    var order by editState.order
+    var rotations by editState.rotations
+    var deleted by editState.deleted
     // PDF-page edits (mvp-7): page index → edit JPEG path (never a
     // bitmap). Deleting an edited page hides it but keeps the entry,
     // so un-deleting restores the edited version; save substitutes an
     // image page for each entry (see the Save button below).
-    var editedPages by rememberSaveable(stateSaver = editedPagesSaver) {
-        mutableStateOf<Map<Int, String>>(emptyMap())
-    }
+    var editedPages by editState.editedPages
 
     var splitRange by rememberSaveable { mutableStateOf("") }
     var quality by rememberSaveable { mutableStateOf(92f) }
@@ -214,9 +183,7 @@ fun PdfDetailScreen(
     var showSignatureDialog by rememberSaveable { mutableStateOf(false) }
 
     // Bookmarks (v1 batch 4): working list, saved as one new file.
-    var bookmarks by rememberSaveable(stateSaver = bookmarksSaver) {
-        mutableStateOf<List<com.qirtas.scanner.pdf.Bookmark>>(emptyList())
-    }
+    var bookmarks by editState.bookmarks
     var showBookmarkDialog by rememberSaveable { mutableStateOf(false) }
     var bmTitle by rememberSaveable { mutableStateOf("") }
     var bmPage by rememberSaveable { mutableStateOf("1") }
@@ -226,7 +193,7 @@ fun PdfDetailScreen(
     var draggingPage by remember { mutableStateOf<Int?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var dragStartRect by remember { mutableStateOf(Rect.Zero) }
-    val cellPositions = remember { mutableStateMapOf<Int, Rect>() }
+    val cellPositions = remember { HashMap<Int, Rect>() }
 
     // Selected page (tap a grid cell): the fixed bottom edit toolbar
     // acts on it; a second tap opens the full-screen viewer.
@@ -316,6 +283,26 @@ fun PdfDetailScreen(
 
     val rec = record
     val gridState = rememberLazyGridState()
+    // Prefetch thumbnails just outside the visible window (16 pages
+    // each side) so fast scrolling finds them already in L1/L2.
+    LaunchedEffect(gridState, rec) {
+        val pdf = rec ?: return@LaunchedEffect
+        snapshotFlow { gridState.layoutInfo.visibleItemsInfo }
+            .collect { visible ->
+                val pages = visible.mapNotNull { it.key as? Int }
+                if (pages.isEmpty()) return@collect
+                val first = pages.min()
+                val last = pages.max()
+                withContext(Dispatchers.IO) {
+                    for (page in (first - 16) until first) {
+                        if (page >= 0) viewModel.renderThumbnail(pdf, page)
+                    }
+                    for (page in (last + 1)..(last + 16)) {
+                        if (page < pdf.pageCount) viewModel.renderThumbnail(pdf, page)
+                    }
+                }
+            }
+    }
     // Column: the grid takes the remaining space and the fixed bottom
     // edit toolbar sits below it when a grid page is selected.
     Column(modifier = Modifier.fillMaxSize()) {
@@ -398,41 +385,42 @@ fun PdfDetailScreen(
                         val rotation = rotations[pageIndex] ?: 0
                         val isDragging = draggingPage == pageIndex
                         val isSelected = selectedPage == pageIndex
-            // On-demand thumbnail, owned by this cell only: the bitmap
-            // returned by renderThumbnail belongs to the ViewModel's
-            // 16-entry cache (which never recycles entries since P0-2),
-            // so the cell keeps a private copy and recycles it when it leaves
-            // composition. Only visible cells hold a bitmap.
+            // On-demand thumbnail: the bitmap returned by renderThumbnail
+            // belongs to the ViewModel's byte-bounded LruCache (which never
+            // recycles entries). The cell displays that bitmap directly and,
+            // never recycles it; dropping the reference is enough for the
+            // GC. Only visible cells hold a bitmap.
             // Live preview: the thumbnail shows the working-state
-            // rotation (rotated bitmap copy; the cache stays unrotated
+            // rotation via graphicsLayer (the cache bitmap stays unrotated
             // so it can never go stale).
             // PDF edit (mvp-7): an edited page prefers its edit file
             // (bounded decode, 1024 px — a grid cell never needs more)
-            // over the PDF render, with the same rotation applied on top;
+            // over the PDF render (rotation is applied at display);
             // a missing edit file falls back to the render, never blank.
             // The effect keys include the edit path, so returning from
             // an edit re-renders immediately — no stale render anywhere.
             val editedPath = editedPages[pageIndex]
-            var thumb by remember(pageIndex, rotation, editedPath) { mutableStateOf<Bitmap?>(null) }
+            DisposableEffect(pageIndex) {
+                onDispose { cellPositions.remove(pageIndex) }
+            }
+            var thumb by remember(pageIndex, rotation, editedPath) { mutableStateOf(if (editedPath == null) viewModel.peekThumbnail(rec, pageIndex) else null) }
             LaunchedEffect(pageIndex, rotation, editedPath) {
                 val editedCopy = if (editedPath != null) {
                     val f = File(editedPath)
-                    if (f.isFile) viewModel.decodeBounded(f, maxSide = 1024)?.rotatedBy(rotation)
+                    if (f.isFile) viewModel.decodeBounded(f, maxSide = 1024)
                     else null
                 } else null
-                val copy = editedCopy ?: run {
-                    val src = viewModel.renderThumbnail(rec, pageIndex)
+                val bmp = editedCopy ?: run {
+                    val src = if (thumb == null) viewModel.renderThumbnail(rec, pageIndex) else null
                     src?.takeIf { !it.isRecycled }
-                        ?.copy(Bitmap.Config.ARGB_8888, false)
-                        ?.rotatedBy(rotation)
                 }
-                if (copy != null) {
+                if (bmp != null) {
                     // Never recycle a bitmap Compose may still be
                     // drawing: recycling while a display list holds
                     // it crashes ("Canvas: trying to use a recycled
                     // bitmap"). Dropping the reference is enough;
                     // the GC reclaims the pixels.
-                    thumb = copy
+                    thumb = bmp
                 }
             }
                         Column(
@@ -495,7 +483,6 @@ fun PdfDetailScreen(
                                     if (pageIndex !in deleted) {
                                         onPageClick(
                                             rec.id.toString(), pageIndex,
-                                            order, rotations, deleted, editedPages
                                         )
                                     }
                                 }
@@ -518,7 +505,7 @@ fun PdfDetailScreen(
                                         bitmap = bmp.asImageBitmap(),
                                         contentDescription = stringResource(R.string.page_label, pageIndex + 1),
                                         contentScale = ContentScale.Fit,
-                                        modifier = Modifier.fillMaxSize()
+                                        modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotation.toFloat() }
                                     )
                                 }
                                 // Page-number badge (01/02, like the reference).
@@ -846,7 +833,6 @@ fun PdfDetailScreen(
                 IconButton(onClick = {
                     onPageClick(
                         rec?.id?.toString() ?: pdfId, sel,
-                        order, rotations, deleted, editedPages
                     )
                 }) {
                     Icon(

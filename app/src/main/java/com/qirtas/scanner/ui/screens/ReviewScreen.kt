@@ -808,7 +808,9 @@ fun ReviewScreen(
                             applied
                         } else null
                     }
-                    outBmp?.let { viewModel.saveProcessedBitmap(page, it, preset.name) }
+                    if (outBmp != null) {
+                        viewModel.saveProcessedBitmap(page, outBmp, preset.name)
+                    }
                     withContext(Dispatchers.Main) {
                         // The saved file is now the warped + filtered
                         // image, so the hoisted corners / preset belong

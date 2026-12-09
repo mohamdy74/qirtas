@@ -472,15 +472,8 @@ class MainActivity : FragmentActivity() {
                                 PdfDetailScreen(
                                     pdfId = pdfId,
                                     viewModel = pdfViewModel,
-                                    onPageClick = { currentPdfId, page, order, rotations, deleted, edited ->
-                                        // Working state lives in PdfDetailScreen only;
-                                        // hand it to the viewer via savedStateHandle.
-                                        navController.currentBackStackEntry?.savedStateHandle?.apply {
-                                            set("viewer_order", ArrayList(order))
-                                            set("viewer_rotations", ArrayList(rotations.entries.flatMap { listOf(it.key, it.value) }))
-                                            set("viewer_deleted", ArrayList(deleted))
-                                            set("viewer_edited", ArrayList(edited.entries.map { "${it.key}\u0001${it.value}" }))
-                                        }
+                                    onPageClick = { currentPdfId, page ->
+                                        // The viewer reads the working state from the PdfViewModel by pdfId.
                                         navController.navigate("viewer/$currentPdfId/$page")
                                     },
                                     onEditPdfPage = { id, page -> navController.navigate("pdf-review/$id/$page") },
@@ -554,25 +547,11 @@ class MainActivity : FragmentActivity() {
                                 }
                             }
                             composable(Routes.VIEWER) { backStackEntry ->
-                                val saved = navController.previousBackStackEntry?.savedStateHandle
-                                val order = saved?.get<List<Int>>("viewer_order") ?: emptyList()
-                                val rotFlat = saved?.get<List<Int>>("viewer_rotations") ?: emptyList()
-                                val rotations = rotFlat.chunked(2).associate { (k, v) -> k to v }
-                                val deleted = saved?.get<List<Int>>("viewer_deleted")?.toSet() ?: emptySet()
-                                val editedFlat = saved?.get<List<String>>("viewer_edited") ?: emptyList()
-                                val edited = editedFlat.mapNotNull { s ->
-                                    val i = s.indexOf('\u0001')
-                                    if (i < 0) null else s.substring(0, i).toIntOrNull()?.to(s.substring(i + 1))
-                                }.toMap()
                                 PageViewerScreen(
                                     pdfId = backStackEntry.arguments?.getString("pdfId") ?: "",
                                     initialPage = backStackEntry.arguments?.getString("page")?.toIntOrNull() ?: 0,
                                     onBack = { navController.popBackStack() },
                                     viewModel = pdfViewModel,
-                                    order = order,
-                                    rotations = rotations,
-                                    deleted = deleted,
-                                    edited = edited,
                                     onEditPage = { id, page -> navController.navigate("pdf-review/$id/$page") }
                                 )
                             }
