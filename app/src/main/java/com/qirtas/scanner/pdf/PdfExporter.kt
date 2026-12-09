@@ -40,6 +40,35 @@ object PdfExporter {
      * exactly like the stress test's badpath mode); it was deleted.
      * [onProgress] is called after each page (return false to cancel).
      */
+    // Bounded image decode (maxSide 3000, halved on OOM): an unbounded
+    // BitmapFactory.decodeFile here OOMs on very large scans.
+    private fun decodeBounded(file: File, maxSide: Int = 3000): Bitmap? {
+        var attemptMaxSide = maxSide
+        while (true) {
+            try {
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
+                val srcWidth = bounds.outWidth
+                val srcHeight = bounds.outHeight
+                if (srcWidth <= 0 || srcHeight <= 0) return null
+                var inSampleSize = 1
+                while (maxOf(srcWidth, srcHeight) / inSampleSize > attemptMaxSide) {
+                    inSampleSize *= 2
+                }
+                val opts = android.graphics.BitmapFactory.Options().apply {
+                    inSampleSize = inSampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                return android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
+            } catch (e: OutOfMemoryError) {
+                attemptMaxSide /= 2
+                if (attemptMaxSide < 256) return null
+            } catch (e: Exception) {
+                return null
+            }
+        }
+    }
+
     fun exportPdfFromFiles(
         pageFiles: List<File>,
         outFile: File,
@@ -50,7 +79,7 @@ object PdfExporter {
         val document = PdfDocument()
         try {
             pageFiles.forEachIndexed { index, file ->
-                val bitmap = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+                val bitmap = decodeBounded(file)
                     ?: return@forEachIndexed
                 try {
                     val wPt = (bitmap.width * 72f / dpi).coerceIn(72f, 2000f).toInt()

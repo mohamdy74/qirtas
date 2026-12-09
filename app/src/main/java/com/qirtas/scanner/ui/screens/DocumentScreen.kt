@@ -230,11 +230,12 @@ fun DocumentScreen(
             }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.export_pdf), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             Button(onClick = {
                 scope.launch(Dispatchers.IO) {
+                    try {
                     pages.forEachIndexed { i, p ->
-                        // Full-res decode is needed here (export quality),
+                        // A bounded decode (maxSide 3000) is used here (export quality),
                         // one page at a time from the file, recycled after
                         // writing — never a whole-document bitmap map.
-                        val bmp = viewModel.loadBitmap(viewModel.pageFile(p))
+                        val bmp = viewModel.loadBitmap(viewModel.pageFile(p), maxSide = 3000)
                             ?: return@forEachIndexed
                         try {
                             val values = ContentValues().apply {
@@ -253,6 +254,9 @@ fun DocumentScreen(
                         }
                     }
                     withContext(Dispatchers.Main) { status = context.getString(R.string.status_jpg_saved) }
+                    } catch (e: Throwable) {
+                        withContext(Dispatchers.Main) { status = "JPG export failed" }
+                    }
                 }
             }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.export_jpg), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
         }
