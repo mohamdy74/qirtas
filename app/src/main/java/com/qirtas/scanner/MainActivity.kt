@@ -65,6 +65,7 @@ import com.qirtas.scanner.ui.screens.LockScreen
 import com.qirtas.scanner.ui.screens.LongOperationDialog
 import com.qirtas.scanner.ui.screens.PdfDetailScreen
 import com.qirtas.scanner.ui.screens.PdfHomeScreen
+import com.qirtas.scanner.ui.screens.PickerBypass
 import com.qirtas.scanner.ui.screens.ReviewScreen
 import com.qirtas.scanner.ui.screens.SettingsScreen
 import com.qirtas.scanner.ui.screens.TrashScreen
@@ -107,6 +108,25 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         pendingShare.value = extractSharedUris(intent)
         pendingView.value = extractViewUri(intent)
+    }
+
+    /**
+     * Picker bypass (v0.1.0-mvp-6): forwards results to PickerBypass —
+     * see that file for why the Activity Result API is not used.
+     */
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        PickerBypass.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        PickerBypass.onRequestPermissionsResult(requestCode, grantResults)
     }
 
     /**
