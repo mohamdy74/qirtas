@@ -367,13 +367,10 @@ private fun ViewerPage(
                 ?.rotatedBy(rotation)
         }
         if (copy != null) {
-            val old = bmp
+            // Never recycle a displayed bitmap (see PdfDetailScreen):
+            // dropping the reference lets the GC reclaim the pixels.
             bmp = copy
-            old?.recycle()
         }
-    }
-    DisposableEffect(page, rotation, editedPath) {
-        onDispose { bmp?.recycle() }
     }
 
     Box(
@@ -436,13 +433,10 @@ private fun ViewerThumb(
                 ?.rotatedBy(rotation)
         }
         if (copy != null) {
-            val old = bmp
+            // Never recycle a displayed bitmap (see PdfDetailScreen):
+            // dropping the reference lets the GC reclaim the pixels.
             bmp = copy
-            old?.recycle()
         }
-    }
-    DisposableEffect(page, rotation, editedPath) {
-        onDispose { bmp?.recycle() }
     }
 
     Column(

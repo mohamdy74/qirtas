@@ -427,13 +427,13 @@ fun PdfDetailScreen(
                         ?.rotatedBy(rotation)
                 }
                 if (copy != null) {
-                    val old = thumb
+                    // Never recycle a bitmap Compose may still be
+                    // drawing: recycling while a display list holds
+                    // it crashes ("Canvas: trying to use a recycled
+                    // bitmap"). Dropping the reference is enough;
+                    // the GC reclaims the pixels.
                     thumb = copy
-                    old?.recycle()
                 }
-            }
-            DisposableEffect(pageIndex, rotation, editedPath) {
-                onDispose { thumb?.recycle() }
             }
                         Column(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -990,7 +990,6 @@ fun PdfDetailScreen(
     var drawBmp by remember { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(showDrawDialog, annotPageIndex) {
         if (!showDrawDialog) {
-            drawBmp?.recycle()
             drawBmp = null
             return@LaunchedEffect
         }
@@ -1002,12 +1001,7 @@ fun PdfDetailScreen(
             showDrawDialog = false
             return@LaunchedEffect
         }
-        val old = drawBmp
         drawBmp = copy
-        old?.recycle()
-    }
-    DisposableEffect(Unit) {
-        onDispose { drawBmp?.recycle() }
     }
     if (showDrawDialog) {
         drawBmp?.takeIf { !it.isRecycled }?.let { bmp ->
