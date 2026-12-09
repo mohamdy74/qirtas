@@ -3,12 +3,12 @@ package com.qirtas.scanner.ui.screens
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -63,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -305,7 +306,7 @@ fun SettingsScreen(
         // folder by default, or a folder the user picks once. No restore in v1.
         var backupMode by remember { mutableStateOf(BackupPrefs.getMode(context)) }
         var backupFolderName by remember { mutableStateOf(BackupPrefs.getFolderName(context)) }
-        val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        fun onFolderPicked(uri: Uri?) {
             if (uri != null) {
                 try {
                     context.contentResolver.takePersistableUriPermission(
@@ -330,7 +331,13 @@ fun SettingsScreen(
         // it in the shared safeLaunch so a missing/broken handler shows
         // the backup status line instead of killing the app.
         fun chooseBackupFolder() {
-            context.safeLaunch({ folderPicker.launch(null) }) { backupStatus = it }
+            val activity = context as Activity
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+            context.safeLaunch({
+                PickerBypass.launch(activity, intent, PickerCodes.SETTINGS_FOLDER) { resultCode, data ->
+                    if (resultCode == Activity.RESULT_OK) onFolderPicked(data?.data)
+                }
+            }) { backupStatus = it }
         }
         SettingsSection(title = stringResource(R.string.settings_backup_title), icon = Icons.Filled.Backup) {
             SettingsRadioRow(
@@ -474,13 +481,24 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
-                Image(
-                    painter = painterResource(R.mipmap.ic_launcher),
-                    contentDescription = null,
+                // Launcher icon: the adaptive-icon XML (R.mipmap.ic_launcher)
+                // is NOT a VectorDrawable/raster image, so painterResource
+                // crashes on it ("Only VectorDrawables..."). Draw the
+                // foreground PNG on the icon blue instead — same look as
+                // the launcher icon.
+                Box(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(12.dp))
-                )
+                        .background(Color(0xFF083059)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(R.mipmap.ic_launcher_foreground),
+                        contentDescription = null,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         stringResource(R.string.app_name),
