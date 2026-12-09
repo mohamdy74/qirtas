@@ -275,6 +275,15 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun popNextReview(): Long? = reviewQueue.removeFirstOrNull()
 
+    /** Imports images and queues them for Review. Returns the first queued
+     *  review id, or null if nothing was imported. */
+    suspend fun importImagesForReview(uris: List<Uri>): Long? {
+        val ids = importImageUris(uris)
+        if (ids.isEmpty()) return null
+        queueReviews(ids)
+        return popNextReview()
+    }
+
     /**
      * P0-8: Review-screen workbench state, hoisted here so rotation
      * (which recreates the Activity + composition) does not wipe
@@ -558,25 +567,57 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             fileName
         }
 
-    /** Local backup (v1): one zip with manifest + page images + PDFs + expenses, into Downloads/Qirtas. */
+    /** Local backup (v1): one zip with manifest + page images + PDFs + expenses.
+     * Destination follows [com.qirtas.scanner.backup.BackupPrefs]: the app's
+     * own "backup" folder by default, or a user-chosen folder (SAF). */
     suspend fun exportBackup(pdfsDir: File): String? = withContext(Dispatchers.IO) {
         val app = getApplication<Application>()
         val tmp = File(app.cacheDir, "qirtas-backup.zip")
         val result = com.qirtas.scanner.backup.BackupExporter.exportBackup(dao, docsDir, pdfsDir, tmp)
         val fileName = "qirtas-backup-${java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())}.zip"
-        val values = android.content.ContentValues().apply {
-            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/zip")
-            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/Qirtas")
-        }
-        val uri = app.contentResolver.insert(
-            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
-        ) ?: return@withContext null
-        app.contentResolver.openOutputStream(uri)?.use { out ->
-            tmp.inputStream().use { it.copyTo(out) }
-        }
+        val written = writeBackupToDestination(app, tmp, fileName)
         tmp.delete()
+        if (!written) return@withContext null
         "$fileName (${result.documents} docs, ${result.pdfs} PDFs, ${result.expenses} expenses)"
+    }
+
+    /** Writes the finished zip to the chosen destination. True on success. */
+    private fun writeBackupToDestination(app: Application, tmp: File, fileName: String): Boolean {
+        val prefs = com.qirtas.scanner.backup.BackupPrefs
+        // Custom folder first (falls through to the app folder on any failure).
+        if (prefs.getMode(app) == prefs.Mode.CUSTOM_FOLDER) {
+            val treeUri = prefs.getTreeUri(app)
+            if (treeUri != null) {
+                try {
+                    val docUri = android.provider.DocumentsContract.createDocument(
+                        app.contentResolver, treeUri, "application/zip", fileName
+                    )
+                    if (docUri != null) {
+                        val copied = app.contentResolver.openOutputStream(docUri)?.use { out ->
+                            tmp.inputStream().use { it.copyTo(out) }
+                        } != null
+                        if (copied) return true
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.w("Backup", "Custom backup folder failed, falling back to app folder", e)
+                }
+            }
+        }
+        // App folder: <external app files>/backup/ (visible in the Files app),
+        // internal filesDir/backup/ when external storage is unavailable.
+        val dir = app.getExternalFilesDir("backup")
+            ?: File(app.filesDir, "backup")
+        return try {
+            dir.mkdirs()
+            val dest = File(dir, fileName)
+            tmp.inputStream().use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            }
+            true
+        } catch (e: Exception) {
+            android.util.Log.w("Backup", "App-folder backup failed", e)
+            false
+        }
     }
 
     fun pageFile(page: Page): File = File(docsDir, page.imagePath)
