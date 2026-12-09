@@ -1,15 +1,15 @@
 package com.qirtas.scanner.ui.screens
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.MediaStore
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,14 +40,12 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Reorder
 import androidx.compose.material.icons.filled.RotateRight
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -71,6 +69,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.qirtas.scanner.LanguageManager
 import com.qirtas.scanner.R
 import com.qirtas.scanner.ThemeManager
 import com.qirtas.scanner.pdf.PdfTools
@@ -122,7 +121,6 @@ fun PdfHomeScreen(
     val scope = rememberCoroutineScope()
     val pdfs by pdfViewModel.pdfs.collectAsState()
     val isDark by ThemeManager.isDark.collectAsState()
-    var query by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var previewRecord by remember { mutableStateOf<com.qirtas.scanner.data.PdfFile?>(null) }
     var pendingTool by remember { mutableStateOf<SinglePdfTool?>(null) }
@@ -160,10 +158,11 @@ fun PdfHomeScreen(
         }
     }
 
-    val imagesPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetMultipleContents()
-    ) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+    // Picker bypass (v0.1.0-mvp-6): the Activity Result registry is broken
+    // on this device — pickers open via PickerBypass (startActivityForResult
+    // with small explicit codes) instead of launcher.launch().
+    fun onImagesPicked(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         // Imported images go through Review (crop + filters) first, like
         // captured photos — filters apply before OCR and PDF export.
         scope.launch {
@@ -172,10 +171,8 @@ fun PdfHomeScreen(
             else onReviewFirstPage(first)
         }
     }
-    val pdfPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetMultipleContents()
-    ) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+    fun onPdfsPicked(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         scope.launch {
             if (pickForMerge) {
                 pickForMerge = false
@@ -198,21 +195,17 @@ fun PdfHomeScreen(
             }
         }
     }
-    val singlePdfPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        val tool = pendingTool ?: return@rememberLauncherForActivityResult
+    fun onSinglePdfPicked(uri: Uri?) {
+        val tool = pendingTool ?: return
         pendingTool = null
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null) return
         scope.launch {
             val record = pdfViewModel.importSinglePdf(uri)
             if (record != null) onPdfClick(record.id)
             else status = context.getString(R.string.status_import_failed)
         }
     }
-    val ocrPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    fun onOcrPicked(uri: Uri?) {
         if (uri != null) runOcrOnUri(uri)
     }
 
@@ -222,7 +215,16 @@ fun PdfHomeScreen(
 
     fun pickSinglePdf(tool: SinglePdfTool) {
         pendingTool = tool
-        if (!safeLaunch { singlePdfPicker.launch(arrayOf("application/pdf")) }) {
+        val activity = context as Activity
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/pdf"
+        }
+        if (!safeLaunch {
+            PickerBypass.launch(activity, intent, PickerCodes.HOME_SINGLE_PDF) { _, data ->
+                onSinglePdfPicked(data?.data)
+            }
+        }) {
             pendingTool = null
         }
     }
@@ -230,14 +232,37 @@ fun PdfHomeScreen(
     val tools = listOf(
         ToolTileData(TileAccent.BLUE, Icons.Filled.PhotoCamera, R.string.tool_scan, R.string.tool_scan_desc, onScanClick),
         ToolTileData(TileAccent.GREEN, Icons.Filled.Image, R.string.import_images, R.string.tool_images_pdf_desc) {
-            safeLaunch { imagesPicker.launch("image/*") }
+            safeLaunch {
+                PickerBypass.launch(
+                    context as Activity,
+                    Intent(Intent.ACTION_GET_CONTENT).apply {
+                        type = "image/*"
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    },
+                    PickerCodes.HOME_IMAGES
+                ) { resultCode, data ->
+                    if (resultCode == Activity.RESULT_OK) onImagesPicked(data.pickUris())
+                }
+            }
         },
         ToolTileData(TileAccent.VIOLET, Icons.Filled.Collections, R.string.export_images, R.string.tool_pdf_images_desc) {
             pickSinglePdf(SinglePdfTool.EXPORT_IMAGES)
         },
         ToolTileData(TileAccent.AMBER, Icons.Filled.CallMerge, R.string.tool_merge, R.string.tool_merge_desc) {
             pickForMerge = true
-            safeLaunch { pdfPicker.launch("application/pdf") }
+            safeLaunch {
+                PickerBypass.launch(
+                    context as Activity,
+                    Intent(Intent.ACTION_GET_CONTENT).apply {
+                        type = "application/pdf"
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    },
+                    PickerCodes.HOME_PDFS
+                ) { resultCode, data ->
+                    if (resultCode == Activity.RESULT_OK) onPdfsPicked(data.pickUris())
+                    else pickForMerge = false
+                }
+            }
         },
         ToolTileData(TileAccent.CORAL, Icons.Filled.CallSplit, R.string.split_button, R.string.tool_split_desc) {
             pickSinglePdf(SinglePdfTool.SPLIT)
@@ -255,15 +280,23 @@ fun PdfHomeScreen(
             pickSinglePdf(SinglePdfTool.PROTECT)
         },
         ToolTileData(TileAccent.CORAL, Icons.Filled.TextFields, R.string.tool_ocr, R.string.tool_ocr_desc) {
-            safeLaunch { ocrPicker.launch(arrayOf("image/*", "application/pdf")) }
+            safeLaunch {
+                PickerBypass.launch(
+                    context as Activity,
+                    Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "application/pdf"))
+                    },
+                    PickerCodes.HOME_OCR
+                ) { resultCode, data ->
+                    if (resultCode == Activity.RESULT_OK) onOcrPicked(data?.data)
+                }
+            }
         }
     )
 
-    val recent = remember(pdfs, query) {
-        val filtered = if (query.isBlank()) pdfs
-        else pdfs.filter { it.name.contains(query, ignoreCase = true) }
-        filtered.take(5)
-    }
+    val recent = remember(pdfs) { pdfs.take(5) }
 
     LazyColumn(
         modifier = Modifier
@@ -273,33 +306,14 @@ fun PdfHomeScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            // Bilingual lockup (DESIGN.md): Latin + Arabic, one line.
-            Row(
-                modifier = Modifier.padding(top = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.Bottom
-            ) {
-                Text(
-                    text = "QIRTAS",
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Black,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = "قرطاس",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-        item {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text(stringResource(R.string.search_pdfs)) },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+            // One name, in the current UI language: قرطاس in Arabic,
+            // QIRTAS in English — never both at once.
+            Text(
+                text = if (LanguageManager.currentTag(context) == LanguageManager.ARABIC) "قرطاس" else "QIRTAS",
+                style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.Black,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = 16.dp)
             )
         }
         items(tools.chunked(2)) { row ->
@@ -337,7 +351,20 @@ fun PdfHomeScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.empty_pdfs))
-                    Button(onClick = { safeLaunch { pdfPicker.launch("application/pdf") } }) {
+                    Button(onClick = {
+                        safeLaunch {
+                            PickerBypass.launch(
+                                context as Activity,
+                                Intent(Intent.ACTION_GET_CONTENT).apply {
+                                    type = "application/pdf"
+                                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                                },
+                                PickerCodes.HOME_PDFS
+                            ) { resultCode, data ->
+                                if (resultCode == Activity.RESULT_OK) onPdfsPicked(data.pickUris())
+                            }
+                        }
+                    }) {
                         Text(stringResource(R.string.import_pdf_button))
                     }
                 }

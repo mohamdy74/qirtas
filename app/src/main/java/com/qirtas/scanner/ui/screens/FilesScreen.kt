@@ -1,8 +1,9 @@
 package com.qirtas.scanner.ui.screens
 
+import android.app.Activity
+import android.content.Intent
 import android.graphics.Bitmap
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -108,10 +109,8 @@ fun FilesScreen(
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var dragStartRect by remember { mutableStateOf(Rect.Zero) }
 
-    val pdfPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetMultipleContents()
-    ) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+    fun onPdfsPicked(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         scope.launch {
             val n = viewModel.importPdfs(uris)
             status = context.resources.getQuantityString(R.plurals.imported_count, n, n)
@@ -149,7 +148,20 @@ fun FilesScreen(
             TextButton(onClick = onTrashClick) {
                 Text(stringResource(R.string.trash_button))
             }
-            Button(onClick = { safeLaunch { pdfPicker.launch("application/pdf") } }) {
+            Button(onClick = {
+                safeLaunch {
+                    PickerBypass.launch(
+                        context as Activity,
+                        Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "application/pdf"
+                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                        },
+                        PickerCodes.FILES_PDFS
+                    ) { resultCode, data ->
+                        if (resultCode == Activity.RESULT_OK) onPdfsPicked(data.pickUris())
+                    }
+                }
+            }) {
                 Text(stringResource(R.string.import_pdf_button))
             }
         }

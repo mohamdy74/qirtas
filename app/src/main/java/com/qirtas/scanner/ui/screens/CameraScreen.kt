@@ -7,8 +7,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.camera.core.AspectRatio
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
@@ -105,9 +103,7 @@ fun CameraScreen(
     // prompt; a permanent denial switches it to the Settings variant.
     var showPermissionDialog by remember { mutableStateOf(false) }
     var permissionPermanentlyDenied by remember { mutableStateOf(false) }
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
+    fun onCameraPermissionResult(granted: Boolean) {
         com.qirtas.scanner.diagnostics.Crumbs.mark("camera.permission=$granted")
         hasPermission = granted
         if (!granted) {
@@ -249,10 +245,8 @@ fun CameraScreen(
                 }
             }
     }
-    val imagesPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetMultipleContents()
-    ) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+    fun onImagesPicked(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         // Same as the Tools tile: imported images go through Review
         // (crop + filters) before OCR and PDF export.
         scope.launch {
@@ -261,10 +255,8 @@ fun CameraScreen(
             else onReviewFirstPage(first)
         }
     }
-    val filesPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetMultipleContents()
-    ) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+    fun onFilesPicked(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         scope.launch {
             val first = uris.firstNotNullOfOrNull { pdfViewModel.importSinglePdf(it) }
             if (first != null) onPdfCreated(first.id)
@@ -391,7 +383,20 @@ fun CameraScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         IconButton(
-                            onClick = { safeLaunch { imagesPicker.launch("image/*") } },
+                            onClick = {
+                                safeLaunch {
+                                    PickerBypass.launch(
+                                        context as Activity,
+                                        Intent(Intent.ACTION_GET_CONTENT).apply {
+                                            type = "image/*"
+                                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                                        },
+                                        PickerCodes.CAMERA_IMAGES
+                                    ) { resultCode, data ->
+                                        if (resultCode == Activity.RESULT_OK) onImagesPicked(data.pickUris())
+                                    }
+                                }
+                            },
                             modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
@@ -425,7 +430,20 @@ fun CameraScreen(
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         IconButton(
-                            onClick = { safeLaunch { filesPicker.launch("application/pdf") } },
+                            onClick = {
+                                safeLaunch {
+                                    PickerBypass.launch(
+                                        context as Activity,
+                                        Intent(Intent.ACTION_GET_CONTENT).apply {
+                                            type = "application/pdf"
+                                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                                        },
+                                        PickerCodes.CAMERA_FILES
+                                    ) { resultCode, data ->
+                                        if (resultCode == Activity.RESULT_OK) onFilesPicked(data.pickUris())
+                                    }
+                                }
+                            },
                             modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
@@ -479,7 +497,11 @@ fun CameraScreen(
                                 )
                             } else {
                                 com.qirtas.scanner.diagnostics.Crumbs.mark("camera.permission.request")
-                                permissionLauncher.launch(Manifest.permission.CAMERA)
+                                PickerBypass.requestPermission(
+                                    context as Activity,
+                                    Manifest.permission.CAMERA,
+                                    PickerCodes.CAMERA_PERMISSION
+                                ) { granted -> onCameraPermissionResult(granted) }
                             }
                         }) {
                             Text(
