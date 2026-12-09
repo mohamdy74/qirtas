@@ -130,12 +130,17 @@ fun PdfHomeScreen(
     fun runOcrOnUri(uri: Uri) {
         ocrState = OcrUiState.Running
         scope.launch(Dispatchers.IO) {
+            // OOM fix (2026-12-09): the image branch decoded the
+            // full-resolution photo and never recycled it — a 50MP
+            // gallery photo is a ~200 MB bitmap, and OCR downscales
+            // to 960 px internally, so the full-res decode was pure
+            // waste. Bounded to 2048 px and recycled in `finally` on
+            // every path. OutOfMemoryError is caught too (it is an
+            // Error, not an Exception — the old catch missed it).
             val bitmap: Bitmap? = try {
                 val type = context.contentResolver.getType(uri) ?: ""
                 if (type.startsWith("image/")) {
-                    context.contentResolver.openInputStream(uri)?.use {
-                        BitmapFactory.decodeStream(it)
-                    }
+                    decodeUriBounded(context, uri, maxSide = 2048)
                 } else {
                     // PDF: render the first page, then OCR it.
                     val tmp = File(context.cacheDir, "ocr-source.pdf")
@@ -144,10 +149,16 @@ fun PdfHomeScreen(
                     }
                     PdfTools.renderPage(tmp, 0, 150f)
                 }
+            } catch (e: OutOfMemoryError) {
+                null
             } catch (e: Exception) {
                 null
             }
-            val result = bitmap?.let { scannerViewModel.runOcrOnBitmap(it) }
+            val result = try {
+                bitmap?.let { scannerViewModel.runOcrOnBitmap(it) }
+            } finally {
+                bitmap?.let { if (!it.isRecycled) it.recycle() }
+            }
             withContext(Dispatchers.Main) {
                 ocrState = when {
                     bitmap == null || result == null -> OcrUiState.Failed
@@ -161,8 +172,7 @@ fun PdfHomeScreen(
     // Picker bypass (v0.1.0-mvp-6): the Activity Result registry is broken
     // on this device — pickers open via PickerBypass (startActivityForResult
     // with small explicit codes) instead of launcher.launch().
-    fun onImagesPicked(uris: List<Uri>) {
-        if (uris.isEmpty()) return
+    fun onImagesPicked(uris: List<Uri>) {        if (uris.isEmpty()) return
         // Imported images go through Review (crop + filters) first, like
         // captured photos — filters apply before OCR and PDF export.
         scope.launch {
@@ -500,6 +510,37 @@ fun PdfHomeScreen(
             },
             onDismiss = { previewRecord = null }
         )
+    }
+}
+
+/**
+ * OOM fix (2026-12-09): decodes a content URI bounded to [maxSide] px
+ * (power-of-two inSampleSize from a bounds-only first pass). Same
+ * pattern as ScannerViewModel.loadBitmap, but over a content URI
+ * instead of a File. Null on any failure, including OutOfMemoryError.
+ */
+private fun decodeUriBounded(
+    context: Context,
+    uri: Uri,
+    maxSide: Int = 2048
+): Bitmap? {
+    return try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        }
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        if (longest <= 0) return null
+        var sample = 1
+        while (longest / sample > maxSide) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, opts)
+        }
+    } catch (e: OutOfMemoryError) {
+        null
+    } catch (e: Exception) {
+        null
     }
 }
 

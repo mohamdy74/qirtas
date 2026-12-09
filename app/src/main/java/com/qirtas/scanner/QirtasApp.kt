@@ -56,10 +56,31 @@ class QirtasApp : Application() {
         })
         registerComponentCallbacks(object : ComponentCallbacks2 {
             override fun onTrimMemory(level: Int) {
-                com.qirtas.scanner.diagnostics.Crumbs.mark("trimMemory level=$level")
+                // OOM fix (2026-12-09): trim used to only log. Now it
+                // also releases: registered caches drop their references
+                // (never recycle — a bitmap on screen must stay valid,
+                // P0-2), which makes them GC-able, and at critical
+                // levels we ask the GC to run now instead of after the
+                // next allocation fails. The heap snapshot in the crumb
+                // is the diagnostic: the next incident records how full
+                // the heap actually was.
+                com.qirtas.scanner.diagnostics.Crumbs.mark(
+                    "trimMemory level=$level " +
+                        "${com.qirtas.scanner.diagnostics.MemoryPressure.heapSnapshot()} " +
+                        "releasers=${com.qirtas.scanner.diagnostics.MemoryPressure.releaserCount()}"
+                )
+                com.qirtas.scanner.diagnostics.MemoryPressure.releaseAll()
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+                    System.gc()
+                }
             }
             override fun onLowMemory() {
-                com.qirtas.scanner.diagnostics.Crumbs.mark("lowMemory")
+                com.qirtas.scanner.diagnostics.Crumbs.mark(
+                    "lowMemory " +
+                        com.qirtas.scanner.diagnostics.MemoryPressure.heapSnapshot()
+                )
+                com.qirtas.scanner.diagnostics.MemoryPressure.releaseAll()
+                System.gc()
             }
             override fun onConfigurationChanged(c: Configuration) {}
         })

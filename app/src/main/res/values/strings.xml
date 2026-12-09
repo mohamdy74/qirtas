@@ -38,7 +38,6 @@
     <string name="camera_permission_settings">Open Settings</string>
     <string name="camera_unavailable">Camera unavailable on this device.</string>
     <!-- Phase 1: PDF toolkit -->
-    <string name="import_pdf">Import PDF</string>
     <string name="import_images">Images → PDF</string>
     <string name="search_pdfs">Search PDFs…</string>
     <string name="empty_pdfs">No PDFs yet — import one, or turn images into a PDF.</string>
@@ -102,7 +101,6 @@
     <string name="status_split_saved">Split saved as %1$s</string>
     <string name="status_split_failed">Split failed</string>
     <string name="status_split_all">Split into %1$d file(s)</string>
-    <string name="status_compressed_saved">Compressed copy saved as %1$s</string>
     <string name="status_compress_failed">Compress failed</string>
     <string name="status_protected_saved">Protected copy saved as %1$s</string>
     <string name="status_protect_failed">Protect failed</string>
@@ -337,4 +335,23 @@
     <string name="update_download_button">Download</string>
     <string name="update_later_button">Later</string>
     <string name="update_privacy_note">Privacy: the update check only reads the public release list on GitHub. Your documents never leave this device.</string>
+    <!-- mvp-7: CamScanner parity (preview / viewer / detail / re-edit / files) -->
+    <string name="preview_edit">Edit</string>
+    <string name="preview_sign">Sign</string>
+    <string name="preview_menu">More options</string>
+    <string name="files_sort_by_date">By date</string>
+    <string name="files_sort_by_name">By name</string>
+    <string name="files_sort_by_size">By size</string>
+    <string name="files_list_view">List view</string>
+    <string name="files_grid_view">Grid view</string>
+    <string name="files_select_all">Select all</string>
+    <string name="files_deselect_all">Deselect all</string>
+    <string name="files_delete">Delete</string>
+    <string name="docedit_edit_page">Edit page</string>
+    <string name="detail_open_page">Open</string>
+    <string name="live_tap_hint">Tap a page to open it · Long-press to select it</string>
+    <string name="live_no_visible_pages">All pages are deleted in this edit</string>
+    <string name="pdfedit_title">Edit PDF page</string>
+    <string name="pdfedit_edit_page">Edit page</string>
+    <string name="pdfedit_edited_badge">Edited</string>
 </resources>

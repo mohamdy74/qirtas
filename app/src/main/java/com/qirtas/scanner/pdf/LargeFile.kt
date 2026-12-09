@@ -32,7 +32,7 @@ object MemoryLimits {
     const val MAX_FULL_RES_BITMAPS_IN_MEMORY = 3
 
     /** Thumbnail cache size (matches the PdfViewModel LRU cache). */
-    const val THUMBNAIL_CACHE_MAX_ENTRIES = 32
+    const val THUMBNAIL_CACHE_MAX_ENTRIES = 16
 
     /** DPI thumbnails render at — never full-res for a list item. */
     const val THUMBNAIL_DPI = 96f

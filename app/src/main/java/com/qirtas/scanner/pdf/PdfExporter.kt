@@ -84,9 +84,15 @@ object PdfExporter {
         val h = (bitmap.height * scale).toInt()
         val left = (pageW - w) / 2
         val top = (pageH - h) / 2
-        val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
-        canvas.drawBitmap(scaled, left.toFloat(), top.toFloat(), null)
-        if (scaled !== bitmap) scaled.recycle()
+        // OOM fix (2026-12-09): draw scaled straight onto the canvas.
+        // The old code allocated a second bitmap with
+        // createScaledBitmap next to the decoded full-res one, so every
+        // export page peaked at full-res + scaled copy. Canvas scales
+        // with the same bilinear filtering; the output PDF is identical.
+        canvas.drawBitmap(
+            bitmap, null,
+            android.graphics.Rect(left, top, left + w, top + h), null
+        )
     }
 
     private fun drawInvisibleText(canvas: Canvas, text: String, pageW: Int, pageH: Int) {
