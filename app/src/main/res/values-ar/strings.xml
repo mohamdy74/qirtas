@@ -140,6 +140,7 @@
     <string name="status_pdf_saved">تم حفظ PDF في Downloads/Qirtas/%1$s</string>
     <string name="status_pdf_failed">فشل تصدير PDF</string>
     <string name="status_save_failed">فشل الحفظ</string>
+    <string name="status_delete_failed">تعذر حذف المستند. حاول مرة أخرى.</string>
     <string name="pdf_corrupt">هذا الملف تالف ولا يمكن فتحه.</string>
     <string name="pdf_password_protected">هذا الملف محمي بكلمة سر ولا يمكن فتحه هنا.</string>
     <string name="status_jpg_saved">تم حفظ الصور JPG في Downloads/Qirtas</string>

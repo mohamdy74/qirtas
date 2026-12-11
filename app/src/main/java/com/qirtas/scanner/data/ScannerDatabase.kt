@@ -185,6 +185,10 @@ interface ScannerDao {
     @Query("DELETE FROM documents WHERE id = :id")
     suspend fun deleteDocument(id: Long)
 
+    /** Relative image paths currently referenced by persisted scan pages. */
+    @Query("SELECT imagePath FROM pages")
+    suspend fun allPageImagePaths(): List<String>
+
     // ---- Phase 1: PDF files ----
     @Query("SELECT * FROM pdf_files WHERE deletedAt IS NULL ORDER BY sortOrder DESC, createdAt DESC")
     suspend fun allPdfFiles(): List<PdfFile>
