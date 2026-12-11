@@ -94,7 +94,12 @@ import com.qirtas.scanner.pdf.PdfPrint
 import com.qirtas.scanner.ui.PdfViewModel
 import com.qirtas.scanner.ui.bidiWrap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -283,22 +288,34 @@ fun PdfDetailScreen(
 
     val rec = record
     val gridState = rememberLazyGridState()
-    // Prefetch thumbnails just outside the visible window (16 pages
-    // each side) so fast scrolling finds them already in L1/L2.
+    // Keep prefetch deliberately small and lower priority than visible cells.
+    // collectLatest cancels stale work as the viewport moves; the short debounce
+    // prevents a burst of 32-page renders for every pixel of a fling.
     LaunchedEffect(gridState, rec) {
         val pdf = rec ?: return@LaunchedEffect
-        snapshotFlow { gridState.layoutInfo.visibleItemsInfo }
-            .collect { visible ->
-                val pages = visible.mapNotNull { it.key as? Int }
-                if (pages.isEmpty()) return@collect
-                val first = pages.min()
-                val last = pages.max()
-                withContext(Dispatchers.IO) {
-                    for (page in (first - 16) until first) {
-                        if (page >= 0) viewModel.renderThumbnail(pdf, page)
-                    }
-                    for (page in (last + 1)..(last + 16)) {
-                        if (page < pdf.pageCount) viewModel.renderThumbnail(pdf, page)
+        var previousFirst: Int? = null
+        snapshotFlow {
+            val pages = gridState.layoutInfo.visibleItemsInfo
+                .mapNotNull { it.key as? Int }
+                .sorted()
+            if (pages.isEmpty()) null else pages.first() to pages.last()
+        }
+            .distinctUntilChanged()
+            .collectLatest { range ->
+                if (range == null) return@collectLatest
+                delay(120L)
+                val movingForward = previousFirst?.let { range.first >= it } ?: true
+                previousFirst = range.first
+                val prefetchPages = PdfThumbnailPrefetchPlan.around(
+                    firstVisible = range.first,
+                    lastVisible = range.second,
+                    pageCount = pdf.pageCount,
+                    movingForward = movingForward
+                )
+                for (page in prefetchPages) {
+                    currentCoroutineContext().ensureActive()
+                    if (viewModel.peekThumbnail(pdf, page) == null) {
+                        viewModel.renderThumbnail(pdf, page)
                     }
                 }
             }
