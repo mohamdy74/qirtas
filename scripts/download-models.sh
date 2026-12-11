@@ -16,16 +16,36 @@ mkdir -p "$OCR_DIR" "$TESS_DIR"
 HF="https://huggingface.co/OllmOne/PP-OCRv5/resolve/main"
 
 dl() { # url, dest, min_bytes
-  local url="$1" dest="$2" min="$3"
-  if [ -s "$dest" ]; then echo "exists: $dest"; return; fi
+  local url="$1" dest="$2" min="$3" tmp size
+  tmp="${dest}.part"
+
+  # Existing assets are validated too; a truncated file must never be
+  # accepted just because it is non-empty.
+  if [ -s "$dest" ]; then
+    size=$(stat -c%s "$dest")
+    if [ "$size" -ge "$min" ]; then
+      echo "exists and valid: $dest ($size bytes)"
+      return
+    fi
+    echo "removing undersized asset: $dest ($size < $min bytes)" >&2
+    rm -f "$dest"
+  fi
+
+  rm -f "$tmp"
   echo "downloading $url"
-  curl -L --fail --retry 2 -o "$dest" "$url"
-  local size
-  size=$(stat -c%s "$dest")
+  if ! curl --fail --location --retry 3 --retry-all-errors --connect-timeout 30 --max-time 600 -o "$tmp" "$url"; then
+    rm -f "$tmp"
+    echo "ERROR: download failed: $url" >&2
+    exit 1
+  fi
+
+  size=$(stat -c%s "$tmp")
   if [ "$size" -lt "$min" ]; then
+    rm -f "$tmp"
     echo "ERROR: $dest is only $size bytes (expected >= $min) — download may have failed" >&2
     exit 1
   fi
+  mv "$tmp" "$dest"
   echo "ok: $dest ($size bytes)"
 }
 

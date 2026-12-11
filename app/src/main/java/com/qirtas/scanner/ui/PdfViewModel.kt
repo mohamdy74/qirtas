@@ -1001,9 +1001,13 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                     renderThumbnailLocked(record, pageIndex, key, dpi)
                 }
             }
-        } catch (e: kotlinx.coroutines.CancellationException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: OutOfMemoryError) {
+            com.qirtas.scanner.diagnostics.Crumbs.mark("pdf.thumbnail.oom pdf=${record.id} page=$pageIndex")
             null
         } catch (e: Exception) {
+            com.qirtas.scanner.diagnostics.Crumbs.mark("pdf.thumbnail.failed pdf=${record.id} page=$pageIndex error=${e::class.java.simpleName}")
             null
         }
     }
@@ -1016,46 +1020,62 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     // Must be called with thumbMutex held, on Dispatchers.IO.
     private fun renderThumbnailLocked(record: PdfFile, pageIndex: Int, key: String, dpi: Float): Bitmap? {
         val rendered = try {
-            val renderer = openThumbRenderer(record) ?: return null
-            if (pageIndex < 0 || pageIndex >= renderer.pageCount) return null
-            val page = renderer.openPage(pageIndex)
-            try {
-                val maxSide = 400
-                val scale = maxSide.toFloat() / maxOf(page.width, page.height).toFloat()
-                val width = maxOf(1, (page.width * scale).toInt())
-                val height = maxOf(1, (page.height * scale).toInt())
-                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
-                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                bitmap
-            } finally {
-                page.close()
+            val renderer = openThumbRenderer(record)
+            if (renderer == null || pageIndex !in 0 until renderer.pageCount) {
+                null
+            } else {
+                val page = renderer.openPage(pageIndex)
+                try {
+                    val maxSide = 400
+                    val scale = maxSide.toFloat() / maxOf(page.width, page.height).toFloat()
+                    val width = maxOf(1, (page.width * scale).toInt())
+                    val height = maxOf(1, (page.height * scale).toInt())
+                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    bitmap
+                } finally {
+                    page.close()
+                }
             }
+        } catch (e: OutOfMemoryError) {
+            com.qirtas.scanner.diagnostics.Crumbs.mark("pdf.thumbnail.render.oom pdf=${record.id} page=$pageIndex")
+            return null
         } catch (e: Exception) {
             null
         }
         var bitmap = rendered
         if (bitmap == null) {
-            // Fallback: PdfBox, for password-protected or corrupt PDFs.
+            // PdfRenderer can reject encrypted or otherwise unsupported PDFs;
+            // keep the PdfBox fallback reachable when opening the native renderer fails.
             bitmap = try {
                 PdfTools.renderPage(pdfFile(record), pageIndex, dpi)
+            } catch (e: OutOfMemoryError) {
+                com.qirtas.scanner.diagnostics.Crumbs.mark("pdf.thumbnail.fallback.oom pdf=${record.id} page=$pageIndex")
+                return null
             } catch (e: Exception) {
                 null
             }
         }
         val source = bitmap ?: return null
         // Keep the cache bounded: downscale the PdfBox fallback to maxSide 400.
-        val finalBitmap = if (maxOf(source.width, source.height) > 400) {
-            val scale = 400f / maxOf(source.width, source.height).toFloat()
-            val scaled = Bitmap.createScaledBitmap(
-                source,
-                maxOf(1, (source.width * scale).toInt()),
-                maxOf(1, (source.height * scale).toInt()),
-                true
-            )
-            source.recycle()
-            scaled
-        } else {
-            source
+        val finalBitmap = try {
+            if (maxOf(source.width, source.height) > 400) {
+                val scale = 400f / maxOf(source.width, source.height).toFloat()
+                val scaled = Bitmap.createScaledBitmap(
+                    source,
+                    maxOf(1, (source.width * scale).toInt()),
+                    maxOf(1, (source.height * scale).toInt()),
+                    true
+                )
+                source.recycle()
+                scaled
+            } else {
+                source
+            }
+        } catch (e: OutOfMemoryError) {
+            if (!source.isRecycled) source.recycle()
+            com.qirtas.scanner.diagnostics.Crumbs.mark("pdf.thumbnail.scale.oom pdf=${record.id} page=$pageIndex")
+            return null
         }
         try {
             val file = thumbFile(record, pageIndex)
@@ -1118,6 +1138,9 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (e: OutOfMemoryError) {
+                        com.qirtas.scanner.diagnostics.Crumbs.mark("pdf.viewer.render.oom pdf=${record.id} page=$pageIndex")
+                        return@withLock null
                     } catch (e: Exception) {
                         null
                     }

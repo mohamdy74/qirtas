@@ -97,6 +97,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -283,23 +284,19 @@ fun PdfDetailScreen(
 
     val rec = record
     val gridState = rememberLazyGridState()
-    // Prefetch thumbnails just outside the visible window (16 pages
-    // each side) so fast scrolling finds them already in L1/L2.
+    // Keep only a small window warm. collectLatest cancels stale prefetch
+    // work when the user scrolls again; renderThumbnail propagates cancellation.
     LaunchedEffect(gridState, rec) {
         val pdf = rec ?: return@LaunchedEffect
         snapshotFlow { gridState.layoutInfo.visibleItemsInfo }
-            .collect { visible ->
+            .collectLatest { visible ->
                 val pages = visible.mapNotNull { it.key as? Int }
-                if (pages.isEmpty()) return@collect
-                val first = pages.min()
-                val last = pages.max()
-                withContext(Dispatchers.IO) {
-                    for (page in (first - 16) until first) {
-                        if (page >= 0) viewModel.renderThumbnail(pdf, page)
-                    }
-                    for (page in (last + 1)..(last + 16)) {
-                        if (page < pdf.pageCount) viewModel.renderThumbnail(pdf, page)
-                    }
+                val prefetch = com.qirtas.scanner.ui.ThumbnailPrefetchPlan.around(
+                    pages,
+                    pdf.pageCount
+                )
+                for (page in prefetch) {
+                    viewModel.renderThumbnail(pdf, page)
                 }
             }
     }
