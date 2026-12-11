@@ -269,7 +269,7 @@ fun DocumentScreen(
                 }
             }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.export_txt), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             Button(onClick = {
-                scope.launch {
+                scope.launch(Dispatchers.IO) {
                     val id = docId.toLongOrNull() ?: return@launch
                     val n = viewModel.runOcrAll(id)
                     status = viewModel.consumeNotice()
