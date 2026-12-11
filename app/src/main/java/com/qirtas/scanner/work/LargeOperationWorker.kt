@@ -6,8 +6,10 @@ import androidx.work.Data
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.qirtas.scanner.pdf.PdfTools
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -47,48 +49,69 @@ class LargeOperationWorker(
         val targetBytes = inputData.getLong(KEY_TARGET_BYTES, -1L)
         val input = File(inputPath)
         val output = File(outputPath)
-        if (!input.exists()) return Result.failure(workDataOf(KEY_ERROR to "input missing"))
+        if (!input.isFile) return Result.failure(workDataOf(KEY_ERROR to "input missing"))
+        val outputParent = output.parentFile ?: applicationContext.cacheDir
+        if (!outputParent.exists() && !outputParent.mkdirs()) {
+            return Result.failure(workDataOf(KEY_ERROR to "output directory unavailable"))
+        }
+        val tempOutput = File(outputParent, "${output.name}.worker-${id}.tmp")
 
-        // PdfTools' progress callback is a plain lambda, but
-        // setProgress is suspend — so the callback only records the
-        // latest numbers and a polling coroutine reports them.
         val done = AtomicInteger(0)
         val total = AtomicInteger(0)
-        val cacheDir = applicationContext.cacheDir
-        val reporter = CoroutineScope(Dispatchers.Default).launch {
-            while (true) {
-                delay(400)
-                val t = total.get()
-                if (t > 0) setProgress(workDataOf(KEY_DONE to done.get(), KEY_TOTAL to t))
+        return coroutineScope {
+            val reporter = launch {
+                while (isActive) {
+                    delay(400)
+                    val t = total.get()
+                    if (t > 0) {
+                        try {
+                            setProgress(workDataOf(KEY_DONE to done.get(), KEY_TOTAL to t))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Progress is best-effort; a reporting failure
+                            // must not cancel the actual PDF operation.
+                        }
+                    }
+                }
             }
-        }
-        return try {
-            val listener: (Int, Int) -> Boolean = { d, t ->
-                done.set(d)
-                total.set(t)
-                !isStopped
-            }
-            if (targetBytes >= 0) {
-                PdfTools.compressToTargetSize(input, output, targetBytes, listener, cacheDir)
-            } else {
-                PdfTools.compress(input, output, dpi, quality, listener, cacheDir)
-            }
-            reporter.cancel()
-            if (isStopped) {
-                output.delete()
-                Result.failure(workDataOf(KEY_ERROR to "cancelled"))
-            } else {
+            try {
+                val listener: (Int, Int) -> Boolean = { d, t ->
+                    done.set(d)
+                    total.set(t)
+                    !isStopped
+                }
+                if (targetBytes >= 0) {
+                    PdfTools.compressToTargetSize(input, tempOutput, targetBytes, listener, applicationContext.cacheDir)
+                } else {
+                    PdfTools.compress(input, tempOutput, dpi, quality, listener, applicationContext.cacheDir)
+                }
+                if (isStopped) throw CancellationException("PDF compression worker stopped")
+                if (!tempOutput.isFile || tempOutput.length() == 0L) {
+                    throw java.io.IOException("compression produced no output")
+                }
+                if (output.exists() && !output.delete()) {
+                    throw java.io.IOException("cannot replace compression output")
+                }
+                if (!tempOutput.renameTo(output)) {
+                    throw java.io.IOException("cannot finalize compression output")
+                }
                 Result.success(
                     workDataOf(KEY_OUTPUT to output.absolutePath, KEY_SIZE to output.length())
                 )
-            }
-        } catch (e: Exception) {
-            reporter.cancel()
-            if (e is com.qirtas.scanner.pdf.OperationCancelledException || isStopped) {
-                output.delete()
+            } catch (e: com.qirtas.scanner.pdf.OperationCancelledException) {
+                if (isStopped) throw CancellationException("PDF compression worker stopped")
                 Result.failure(workDataOf(KEY_ERROR to "cancelled"))
-            } else {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 Result.failure(workDataOf(KEY_ERROR to (e.message ?: "failed")))
+            } finally {
+                try {
+                    reporter.cancelAndJoin()
+                } finally {
+                    tempOutput.delete()
+                }
             }
         }
     }
