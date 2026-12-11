@@ -10,39 +10,66 @@ import androidx.core.app.ActivityCompat
  * Direct startActivityForResult replacement for ActivityResultLauncher.
  *
  * On this device (vivo V2543, Android 16) every launcher.launch() throws
- * "Can only use lower 16 bits for requestCode" — the Activity Result
- * registry path is broken, so system pickers never open. Direct
- * startActivityForResult with small explicit codes (< 65536) passes the
- * framework check. MainActivity forwards onActivityResult /
- * onRequestPermissionsResult here.
+ * "Can only use lower 16 bits for requestCode". Direct startActivityForResult
+ * with small explicit codes passes the framework check. MainActivity forwards
+ * onActivityResult / onRequestPermissionsResult here.
  *
- * Callbacks live in this process-wide object, so they survive a config
- * change while the picker is open; only a process death drops them.
+ * Callbacks are process-local: they survive configuration changes but not
+ * process death. Request codes are single-flight; a duplicate launch is
+ * rejected rather than silently replacing the callback for an open picker.
  */
 object PickerBypass {
     private val resultCallbacks = mutableMapOf<Int, (Int, Intent?) -> Unit>()
     private val permissionCallbacks = mutableMapOf<Int, (Boolean) -> Unit>()
 
+    private fun requireValidRequestCode(requestCode: Int) {
+        require(requestCode in 0..0xFFFF) {
+            "requestCode must fit in the lower 16 bits: $requestCode"
+        }
+    }
+
     @Suppress("DEPRECATION")
+    @Synchronized
     fun launch(activity: Activity, intent: Intent, requestCode: Int, onResult: (Int, Intent?) -> Unit) {
+        requireValidRequestCode(requestCode)
+        check(!resultCallbacks.containsKey(requestCode)) {
+            "A picker is already pending for requestCode=$requestCode"
+        }
         resultCallbacks[requestCode] = onResult
-        activity.startActivityForResult(intent, requestCode)
+        try {
+            activity.startActivityForResult(intent, requestCode)
+        } catch (e: RuntimeException) {
+            resultCallbacks.remove(requestCode)
+            throw e
+        }
     }
 
+    @Synchronized
     fun requestPermission(activity: Activity, permission: String, requestCode: Int, onResult: (Boolean) -> Unit) {
+        requireValidRequestCode(requestCode)
+        check(!permissionCallbacks.containsKey(requestCode)) {
+            "A permission request is already pending for requestCode=$requestCode"
+        }
         permissionCallbacks[requestCode] = onResult
-        ActivityCompat.requestPermissions(activity, arrayOf(permission), requestCode)
+        try {
+            ActivityCompat.requestPermissions(activity, arrayOf(permission), requestCode)
+        } catch (e: RuntimeException) {
+            permissionCallbacks.remove(requestCode)
+            throw e
+        }
     }
 
+    @Synchronized
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        val cb = resultCallbacks.remove(requestCode) ?: return false
-        cb(resultCode, data)
+        val callback = resultCallbacks.remove(requestCode) ?: return false
+        callback(resultCode, data)
         return true
     }
 
+    @Synchronized
     fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray): Boolean {
-        val cb = permissionCallbacks.remove(requestCode) ?: return false
-        cb(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+        val callback = permissionCallbacks.remove(requestCode) ?: return false
+        callback(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
         return true
     }
 }

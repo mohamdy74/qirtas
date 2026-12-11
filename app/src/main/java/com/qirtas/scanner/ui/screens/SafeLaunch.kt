@@ -9,24 +9,30 @@ import com.qirtas.scanner.diagnostics.Crumbs
 internal fun Throwable.detail(): String = "${javaClass.simpleName}: $message"
 
 /**
- * Launch a system picker/intent safely: a missing/broken handler shows a
- * message instead of killing the app. Catches Throwable, not just
- * Exception: R8/native failures surface as Error. Returns false on failure.
+ * Launch a system picker/intent safely: a missing or broken handler shows a
+ * message instead of terminating the app. Catch Exception rather than
+ * Throwable: VM-fatal errors (for example OutOfMemoryError and ThreadDeath)
+ * must not be converted into ordinary UI failures.
+ *
+ * Returns false when the synchronous launch fails. A successful return only
+ * means Android accepted the launch; it does not imply that the external
+ * activity completed successfully.
  */
 fun Context.safeLaunch(launch: () -> Unit, onError: (String) -> Unit): Boolean {
     return try {
         Crumbs.mark("launch.before")
         launch()
+        Crumbs.mark("launch.ok")
         true
     } catch (e: ActivityNotFoundException) {
-        val d = e.detail()
-        onError(getString(R.string.status_no_picker) + " ($d)")
-        Crumbs.mark("launch.THROW $d")
+        val detail = e.detail()
+        onError(getString(R.string.status_no_picker) + " ($detail)")
+        Crumbs.mark("launch.THROW $detail")
         false
-    } catch (t: Throwable) {
-        val d = t.detail()
-        onError(getString(R.string.status_import_failed) + " ($d)")
-        Crumbs.mark("launch.THROW $d")
+    } catch (e: Exception) {
+        val detail = e.detail()
+        onError(getString(R.string.status_import_failed) + " ($detail)")
+        Crumbs.mark("launch.THROW $detail")
         false
     }
 }
