@@ -444,6 +444,7 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         displayName: String,
         expectedPageCount: Int? = null
     ): PdfFile {
+        var insertedId: Long? = null
         try {
             if (!hasPdfHeader(file)) throw IOException("PDF output is empty or invalid")
             // Encrypted PDFs cannot be parsed without their password. The
@@ -458,9 +459,20 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                 sortOrder = System.currentTimeMillis()
             )
             val id = dao.insertPdfFile(record)
+            insertedId = id
             refresh()
             return record.copy(id = id)
         } catch (e: Throwable) {
+            // All-or-nothing: if the row was inserted but a later step failed
+            // (e.g. cancellation during refresh), roll the row back so it can
+            // never point at a deleted file. Callers delete the file on failure;
+            // that is only safe when no row is left behind.
+            val id = insertedId
+            if (id != null) {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    runCatching { dao.deletePdfFile(id) }
+                }
+            }
             file.delete()
             throw e
         }
@@ -652,25 +664,30 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         if (dest.exists()) return@withContext false
         val source = pdfFile(record)
         if (!source.isFile) return@withContext false
-        try {
+        var committed = false
+        val renamed = try {
             source.copyTo(dest, overwrite = false)
             if (!hasPdfHeader(dest)) throw IOException("renamed PDF copy is invalid")
             dao.updatePdfFile(
                 record.copy(name = clean, fileName = dest.name, sizeBytes = dest.length())
             )
+            committed = true
             source.delete()
-            refresh()
             true
         } catch (e: CancellationException) {
-            dest.delete()
+            if (!committed) dest.delete()
             throw e
         } catch (e: OutOfMemoryError) {
-            dest.delete()
+            if (!committed) dest.delete()
             false
         } catch (e: Exception) {
-            dest.delete()
+            if (!committed) dest.delete()
             false
         }
+        // Outside the try on purpose: a failure/cancellation while refreshing
+        // the list must never delete the renamed file the record now points to.
+        if (renamed) refresh()
+        renamed
     }
 
     /**
