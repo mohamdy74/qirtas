@@ -261,7 +261,11 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Throwable) {
                 staged.delete()
                 pageFile?.delete()
-                docId?.let { id -> try { dao.deleteDocument(id) } catch (_: Exception) { } }
+                docId?.let { id ->
+                    try {
+                        withContext(kotlinx.coroutines.NonCancellable) { dao.deleteDocument(id) }
+                    } catch (_: Exception) { }
+                }
                 throw e
             } finally {
                 staged.delete()
@@ -311,7 +315,9 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 } catch (e: Throwable) {
                     pageFiles.forEach { it.delete() }
-                    try { dao.deleteDocument(docId) } catch (_: Exception) { }
+                    try {
+                        withContext(kotlinx.coroutines.NonCancellable) { dao.deleteDocument(docId) }
+                    } catch (_: Exception) { }
                     throw e
                 }
                 refresh()
