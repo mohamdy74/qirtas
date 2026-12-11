@@ -33,6 +33,9 @@ internal class StagedFileBatch(private val directory: File) {
             if (!temporary.isFile || temporary.length() <= 0L) {
                 throw IOException("Staged file is empty: $targetName")
             }
+            // Force file contents to storage before the Room transaction can
+            // commit a reference to the promoted target.
+            java.io.FileOutputStream(temporary, true).use { it.fd.sync() }
             staged += temporary to target
             return target
         } catch (e: Exception) {
