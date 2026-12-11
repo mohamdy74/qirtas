@@ -2,14 +2,11 @@ package com.qirtas.scanner.ui
 
 import android.app.Application
 import android.content.ComponentCallbacks2
-import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
-import android.net.Uri
-import android.provider.MediaStore
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -37,6 +34,7 @@ import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
@@ -312,6 +310,7 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     // opened once per active document and closed in onCleared() and whenever
     // the active record changes.
     private val thumbMutex = Mutex()
+    private val thumbCloseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var thumbPfd: ParcelFileDescriptor? = null
     private var thumbRenderer: PdfRenderer? = null
     private var thumbRendererId: Long? = null
@@ -384,8 +383,21 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
         unregisterMemoryPressure?.invoke()
         unregisterMemoryPressure = null
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            thumbMutex.withLock { closeThumbRenderer() }
+        if (thumbMutex.tryLock()) {
+            try {
+                closeThumbRenderer()
+            } finally {
+                thumbMutex.unlock()
+                thumbCloseScope.cancel()
+            }
+        } else {
+            thumbCloseScope.launch {
+                try {
+                    thumbMutex.withLock { closeThumbRenderer() }
+                } finally {
+                    thumbCloseScope.cancel()
+                }
+            }
         }
     }
 
@@ -740,356 +752,10 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         write: (OutputStream) -> Unit
     ): Boolean {
         val app = getApplication<Application>()
-        val resolver = app.contentResolver
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
-            // RELATIVE_PATH and scoped MediaStore publishing require API 29.
-            // Keep the feature usable on minSdk 24 without requesting broad
-            // storage permission by writing to app-specific external storage.
-            val base = app.getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES)
-                ?: File(app.filesDir, "Pictures")
-            val dir = File(base, "Qirtas")
-            if (!dir.exists() && !dir.mkdirs()) return false
-            val destination = File(dir, displayName)
-            val staged = File(dir, "${displayName}.tmp-${System.nanoTime()}")
-            return try {
-                FileOutputStream(staged).use { output ->
-                    write(output)
-                    output.fd.sync()
-                }
-                if (staged.length() == 0L) return false
-                if (destination.exists() && !destination.delete()) return false
-                staged.renameTo(destination)
-            } catch (e: OutOfMemoryError) {
-                false
-            } catch (e: Exception) {
-                false
-            } finally {
-                staged.delete()
-            }
-        }
-
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-            put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Qirtas")
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return false
-        return try {
-            val output = resolver.openOutputStream(uri) ?: throw IOException("cannot open image output")
-            var bytesWritten = 0L
-            output.use { stream ->
-                val counting = object : java.io.FilterOutputStream(stream) {
-                    override fun write(value: Int) {
-                        out.write(value)
-                        bytesWritten++
-                    }
-                    override fun write(buffer: ByteArray, offset: Int, length: Int) {
-                        out.write(buffer, offset, length)
-                        bytesWritten += length
-                    }
-                }
-                write(counting)
-                counting.flush()
-            }
-            if (bytesWritten <= 0L) throw IOException("image encoder produced no bytes")
-            val published = resolver.update(
-                uri,
-                ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
-                null,
-                null
-            )
-            if (published <= 0) throw IOException("cannot publish image output")
-            true
-        } catch (e: OutOfMemoryError) {
-            try { resolver.delete(uri, null, null) } catch (_: Exception) { }
-            false
-        } catch (e: Exception) {
-            try { resolver.delete(uri, null, null) } catch (_: Exception) { }
-            false
-        }
-    }
-
-    /**
-     * Pulls every embedded image out of the PDF into Downloads/Qirtas.
-     * Returns how many images were extracted.
-     */
-    suspend fun extractImages(record: PdfFile): Int = withContext(Dispatchers.IO) {
-        val tmpDir = File(getApplication<Application>().cacheDir, "extract-images").apply { mkdirs() }
-        tmpDir.listFiles()?.forEach { it.delete() }
-        val files = withOperation(R.string.operation_extracting_images) { listener ->
-            com.qirtas.scanner.pdf.PdfTools.extractImages(pdfFile(record), tmpDir, listener)
-        } ?: return@withContext 0
-        var count = 0
-        files.forEach { f ->
-            val mime = if (f.extension.equals("jpg", ignoreCase = true)) "image/jpeg" else "image/png"
-            if (saveImageToPictures(f.name, mime) { out ->
-                    f.inputStream().use { input -> input.copyTo(out) }
-                }) count++
-            f.delete()
-        }
-        count
-    }
-
-    suspend fun merge(ids: List<Long>): PdfFile? = withContext(Dispatchers.IO) {
-        if (ids.size < 2) return@withContext null
-        val records = ids.mapNotNull { dao.pdfFile(it) }
-        if (records.size < 2) return@withContext null
-        val files = records.map { pdfFile(it) }
-        val totalBytes = files.sumOf { it.length() }
-        val totalPages = records.sumOf { it.pageCount }
-        if (guardRefuses(totalBytes, totalPages)) return@withContext null
-        val dest = uniqueFile("Merged.pdf")
-        val done = withOperation(R.string.operation_merging) { listener ->
-            PdfTools.merge(files, dest, listener)
-            true
-        } ?: return@withContext null
-        if (!done) return@withContext null
-        register(dest, dest.name)
-    }
-
-    suspend fun split(record: PdfFile, range: String): PdfFile? = withContext(Dispatchers.IO) {
-        guardPdf(null) {
-            val dest = uniqueFile(fileNameFor(record.name, "split $range"))
-            PdfTools.split(pdfFile(record), range, dest)
-            register(dest, dest.name)
-        }
-    }
-
-    suspend fun splitAll(record: PdfFile): List<PdfFile> = withContext(Dispatchers.IO) {
-        val outDir = File(getApplication<Application>().cacheDir, "split").apply { mkdirs() }
-        val files = withOperation(R.string.operation_splitting) { listener ->
-            PdfTools.splitAll(pdfFile(record), outDir, listener)
-        } ?: return@withContext emptyList()
-        files.map { f ->
-            val dest = uniqueFile(f.name)
-            f.copyTo(dest, overwrite = true)
-            register(dest, dest.name)
-        }
-    }
-
-    /**
-     * "Split for sharing" (study rec 15): parts of at most 25 MB each,
-     * numbered, registered as separate PDFs so the user can share them
-     * one by one — the offline answer to CamScanner's share-as-link.
-     */
-    suspend fun splitForSharing(record: PdfFile): List<PdfFile> = withContext(Dispatchers.IO) {
-        val file = pdfFile(record)
-        if (guardRefuses(file.length(), record.pageCount)) return@withContext emptyList()
-        val outDir = File(getApplication<Application>().cacheDir, "split-share").apply { mkdirs() }
-        outDir.listFiles()?.forEach { it.delete() }
-        val parts = withOperation(R.string.operation_splitting) { listener ->
-            PdfTools.splitForSharing(file, outDir, MemoryLimits.SHARE_SPLIT_MAX_BYTES, listener)
-        } ?: return@withContext emptyList()
-        parts.map { f ->
-            val dest = uniqueFile(f.name)
-            f.copyTo(dest, overwrite = true)
-            register(dest, dest.name)
-        }
-    }
-
-    /**
-     * Quality-first compress (v1): default quality 92 (not 70).
-     * When [targetBytes] is set, the (DPI, quality) ladder runs until
-     * the file fits under the target (e.g. 5 MB for email).
-     *
-     * Large files (study rec 9): when the input exceeds
-     * [MemoryLimits.LARGE_FILE_WORKER_BYTES], the compress runs in a
-     * WorkManager worker instead of this coroutine — it survives
-     * rotation and the app going to the background, and the same
-     * progress dialog observes it. Smaller files compress inline.
-     */
-    suspend fun compress(
-        record: PdfFile,
-        dpi: Float = 150f,
-        quality: Int = 92,
-        targetBytes: Long? = null
-    ): PdfFile? =
-        withContext(Dispatchers.IO) {
-            val file = pdfFile(record)
-            if (guardRefuses(file.length(), record.pageCount)) return@withContext null
-            val dest = uniqueFile(fileNameFor(record.name, "compressed"))
-            val cacheDir = getApplication<Application>().cacheDir
-            if (file.length() > MemoryLimits.LARGE_FILE_WORKER_BYTES) {
-                return@withContext compressViaWorker(record, dest, dpi, quality, targetBytes)
-            }
-            val done = withOperation(R.string.operation_compressing) { listener ->
-                if (targetBytes != null) {
-                    PdfTools.compressToTargetSize(file, dest, targetBytes, listener, cacheDir)
-                } else {
-                    PdfTools.compress(file, dest, dpi, quality, listener, cacheDir)
-                }
-                true
-            } ?: return@withContext null
-            if (!done) return@withContext null
-            register(dest, dest.name)
-        }
-
-    /** Compresses via [LargeOperationWorker]; observes its progress into
-     *  the shared operation dialog and registers the output on success.
-     *  Returns null on failure / cancellation (notice posted). */
-    private suspend fun compressViaWorker(
-        record: PdfFile,
-        dest: File,
-        dpi: Float,
-        quality: Int,
-        targetBytes: Long?
-    ): PdfFile? {
-        val app = getApplication<Application>()
-        val wm = WorkManager.getInstance(app)
-        val request = OneTimeWorkRequestBuilder<LargeOperationWorker>()
-            .setInputData(
-                LargeOperationWorker.compressInput(pdfFile(record), dest, dpi, quality, targetBytes)
-            )
-            .build()
-        currentWorkId = request.id
-        cancelRequested.set(false)
-        return try {
-            // No await on the enqueue result: the poll loop below treats a
-            // not-yet-present WorkInfo as "keep waiting".
-            wm.enqueue(request)
-            while (true) {
-                delay(500)
-                val info = wm.getWorkInfoById(request.id).get() ?: continue
-                val progress = info.progress
-                val total = progress.getInt(LargeOperationWorker.KEY_TOTAL, 0)
-                if (total > 0) {
-                    _operation.value = LongOperation(
-                        R.string.operation_compressing,
-                        progress.getInt(LargeOperationWorker.KEY_DONE, 0),
-                        total,
-                        LongOperation.Source.PDF
-                    )
-                }
-                when (info.state) {
-                    WorkInfo.State.SUCCEEDED -> {
-                        _operation.value = null
-                        currentWorkId = null
-                        return register(dest, dest.name)
-                    }
-                    WorkInfo.State.FAILED -> {
-                        dest.delete()
-                        _operation.value = null
-                        currentWorkId = null
-                        val error = info.outputData.getString(LargeOperationWorker.KEY_ERROR)
-                        _notice.value = if (error == "cancelled") {
-                            app.getString(R.string.operation_cancelled)
-                        } else {
-                            app.getString(R.string.status_compress_failed)
-                        }
-                        return null
-                    }
-                    WorkInfo.State.CANCELLED -> {
-                        dest.delete()
-                        _operation.value = null
-                        currentWorkId = null
-                        _notice.value = app.getString(R.string.operation_cancelled)
-                        return null
-                    }
-                    else -> {
-                        if (cancelRequested.get()) wm.cancelWorkById(request.id)
-                    }
-                }
-            }
-        } catch (e: CancellationException) {
-            wm.cancelWorkById(request.id)
-            dest.delete()
-            throw e
-        } catch (e: Exception) {
-            wm.cancelWorkById(request.id)
-            dest.delete()
-            _notice.value = app.getString(R.string.status_compress_failed)
-            null
-        } finally {
-            _operation.value = null
-            currentWorkId = null
-        }
-    }
-
-    suspend fun editPages(
-        record: PdfFile,
-        order: List<Int>,
-        rotations: Map<Int, Int>,
-        deleted: Set<Int>
-    ): PdfFile? = withContext(Dispatchers.IO) {
-        guardPdf(null) {
-            val dest = uniqueFile(fileNameFor(record.name, "edited"))
-            PdfTools.edit(pdfFile(record), order, rotations, deleted, dest)
-            register(dest, dest.name)
-        }
-    }
-
-    /**
-     * Same combined edit as [editPages], but every page with an entry in
-     * [edited] (page index → edit JPEG, see [pdfEditFile]) is replaced
-     * by an image page built from that JPEG instead of importing the
-     * original page — the existing image-page insertion pattern from
-     * PdfTools.compress (PDImageXObject + PDPage + content stream), not
-     * a new one. The original file is never overwritten; a missing edit
-     * file falls back to the untouched page, so a cleared cache degrades
-     * to "edit lost", never to a blank page. The image is fitted inside
-     * the source page's DISPLAYED size (mediaBox, swapped when the
-     * source rotation is 90/270° — the edited bitmap already includes
-     * that rotation), aspect preserved and centred: a crop changes
-     * framing, never stretches; a filter-only edit fills the box
-     * exactly. The working-state rotation is applied to the new image
-     * page exactly as [PdfTools.edit] applies it to an imported page.
-     */
-    suspend fun editPagesWithEdits(
-        record: PdfFile,
-        order: List<Int>,
-        rotations: Map<Int, Int>,
-        deleted: Set<Int>,
-        edited: Map<Int, File>
-    ): PdfFile? = withContext(Dispatchers.IO) {
-        guardPdf(null) {
-            val dest = uniqueFile(fileNameFor(record.name, "edited"))
-            PDDocument.load(pdfFile(record), MemoryUsageSetting.setupTempFileOnly()).use { doc ->
-                require(order.size == doc.numberOfPages) { "order must list every page once" }
-                val keep = order.filter { it !in deleted }
-                require(keep.isNotEmpty()) { "cannot delete every page" }
-                PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { out ->
-                    keep.forEach { index ->
-                        val editFile = edited[index]?.takeIf { it.isFile }
-                        if (editFile != null) {
-                            val src = doc.getPage(index)
-                            val box = src.mediaBox
-                            val rotated = (src.rotation % 180) != 0
-                            val wPt = if (rotated) box.height else box.width
-                            val hPt = if (rotated) box.width else box.height
-                            val image = PDImageXObject.createFromFileByContent(editFile, out)
-                            val page = PDPage(PDRectangle(wPt, hPt))
-                            out.addPage(page)
-                            val scale = minOf(wPt / image.width, hPt / image.height)
-                            val dw = image.width * scale
-                            val dh = image.height * scale
-                            PDPageContentStream(out, page).use { cs ->
-                                cs.drawImage(image, (wPt - dw) / 2f, (hPt - dh) / 2f, dw, dh)
-                            }
-                            val extra = rotations[index] ?: 0
-                            if (extra % 90 == 0 && extra != 0) page.rotation = extra % 360
-                        } else {
-                            val imported = out.importPage(doc.getPage(index))
-                            val extra = rotations[index] ?: 0
-                            if (extra % 90 == 0 && extra != 0) {
-                                imported.rotation = (imported.rotation + extra) % 360
-                            }
-                        }
-                    }
-                    out.save(dest)
-                }
-            }
-            register(dest, dest.name)
-        }
-    }
-
-    suspend fun protect(record: PdfFile, password: String): PdfFile? = withContext(Dispatchers.IO) {
-        guardPdf(null) {
-            val dest = uniqueFile(fileNameFor(record.name, "protected"))
-            PdfSecurity.protectPdf(pdfFile(record), dest, password)
-            register(dest, dest.name, expectedPageCount = record.pageCount)
-        }
+        return com.qirtas.scanner.storage.PublicMediaWriter.write(
+            app, displayName, mime, "Pictures/Qirtas",
+            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, write
+        )
     }
 
     // ---- E-signature + annotations (v1) ----

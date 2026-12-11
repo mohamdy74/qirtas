@@ -22,7 +22,11 @@ import java.io.FileOutputStream
 
 @RunWith(AndroidJUnit4::class)
 class PdfRenderer500PageTest {
-    @Test
+    /**
+     * Exercises sequential 500-page rendering and cache pressure using synthetic text pages.
+     * This does not measure fast UI scrolling or real scanned-page rendering.
+     */
+    @Test(timeout = 180_000)
     fun rendersAndCachesAll500PagesThroughTheRealPdfViewModel() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val app = context.applicationContext as Application
@@ -92,7 +96,6 @@ class PdfRenderer500PageTest {
             assertEquals(500, thumbnailDirectory?.listFiles()?.count { it.isFile } ?: 0)
         } finally {
             store.clear()
-            Thread.sleep(150)
             runBlocking(Dispatchers.IO) {
                 if (pdfId > 0L) dao.deletePdfFile(pdfId)
             }

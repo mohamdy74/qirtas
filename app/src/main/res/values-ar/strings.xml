@@ -242,6 +242,14 @@
     <string name="backup_choose_folder">اختيار مجلد</string>
     <string name="backup_folder_chosen">المجلد: %1$s</string>
     <string name="backup_saved">تم حفظ النسخة الاحتياطية: %1$s</string>
+    <plurals name="backup_missing_files">
+        <item quantity="zero">لا توجد ملفات مفقودة من النسخة الاحتياطية.</item>
+        <item quantity="one">هناك ملف واحد مفقود من النسخة الاحتياطية.</item>
+        <item quantity="two">هناك ملفان مفقودان من النسخة الاحتياطية.</item>
+        <item quantity="few">هناك %1$d ملفات مفقودة من النسخة الاحتياطية.</item>
+        <item quantity="many">هناك %1$d ملفًا مفقودًا من النسخة الاحتياطية.</item>
+        <item quantity="other">هناك %1$d ملف مفقود من النسخة الاحتياطية.</item>
+    </plurals>
     <string name="backup_failed">فشل النسخ الاحتياطي</string>
     <string name="signature_library_title">توقيعاتي</string>
     <string name="signature_stamp_defaults">إعدادات الختم الافتراضية</string>

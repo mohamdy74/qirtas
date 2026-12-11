@@ -119,7 +119,11 @@ object ReceiptParser {
             dot >= 0 -> {
                 if (Regex("""^[0-9]{1,3}(?:\.[0-9]{3})+$""").matches(cleaned)) {
                     cleaned.replace(".", "")
-                } else cleaned
+                } else {
+                    val parts = cleaned.split('.')
+                    if (parts.size > 2) parts.dropLast(1).joinToString("") + "." + parts.last()
+                    else cleaned
+                }
             }
             else -> cleaned
         }

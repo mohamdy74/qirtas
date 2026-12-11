@@ -28,15 +28,5 @@ jobs:
           cache-read-only: false
       - name: Validate OCR model assets
         run: bash scripts/download-models.sh
-      - name: Run JVM tests and compile debug APK plus Android tests
-        shell: bash
-        run: |
-          for attempt in 1 2 3; do
-            if gradle testDebugUnitTest assembleDebug assembleDebugAndroidTest --console=plain -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=512m" -Dorg.gradle.workers.max=2; then
-              exit 0
-            fi
-            if [ "$attempt" -lt 3 ]; then
-              sleep $((attempt * 45))
-            fi
-          done
-          exit 1
+      - name: Run JVM tests and compile debug APK and Android test APK
+        run: gradle testDebugUnitTest assembleDebug assembleDebugAndroidTest --console=plain -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=512m" -Dorg.gradle.workers.max=2

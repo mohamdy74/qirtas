@@ -23,6 +23,17 @@ object BackupExporter {
 
     data class Result(val documents: Int, val pdfs: Int, val expenses: Int)
 
+    class MissingBackupFilesException(
+        val fileCount: Int,
+        fileNames: List<String>
+    ) : IOException("Backup incomplete: $fileCount missing files (${fileNames.joinToString()})")
+
+    internal fun requireNoMissingFiles(fileNames: List<String>) {
+        if (fileNames.isNotEmpty()) {
+            throw MissingBackupFilesException(fileNames.size, fileNames.take(5))
+        }
+    }
+
     suspend fun exportBackup(
         dao: ScannerDao,
         docsDir: File,
@@ -48,9 +59,7 @@ object BackupExporter {
                 if (!file.isFile || file.length() == 0L) add(file.name)
             }
         }
-        if (missing.isNotEmpty()) {
-            throw IOException("backup incomplete; missing files: ${missing.take(5).joinToString()}")
-        }
+        requireNoMissingFiles(missing)
 
         val parent = outFile.absoluteFile.parentFile
             ?: throw IOException("backup output has no parent directory")

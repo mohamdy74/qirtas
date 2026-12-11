@@ -79,6 +79,8 @@ class ReceiptParserTest {
         assertEquals(1250.5, ReceiptParser.parseNumber("1,250.50")!!, 0.001)
         assertEquals(1250.5, ReceiptParser.parseNumber("1.250,50")!!, 0.001)
         assertEquals(1250.5, ReceiptParser.parseNumber("1250,50")!!, 0.001)
+        assertEquals(1250.5, ReceiptParser.parseNumber("1.250.50")!!, 0.001)
+        assertEquals(1250500.0, ReceiptParser.parseNumber("1.250.500")!!, 0.001)
     }
 
     @Test

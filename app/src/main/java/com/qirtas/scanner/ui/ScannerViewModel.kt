@@ -643,7 +643,13 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             "$fileName (${result.documents} docs, ${result.pdfs} PDFs, ${result.expenses} expenses)"
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
+        } catch (e: com.qirtas.scanner.backup.BackupExporter.MissingBackupFilesException) {
+            _notice.value = app.resources.getQuantityString(
+                R.plurals.backup_missing_files, e.fileCount, e.fileCount
+            )
+            null
         } catch (e: Exception) {
+            _notice.value = app.getString(R.string.backup_failed)
             null
         } finally {
             tmp.delete()
