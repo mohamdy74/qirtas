@@ -20,8 +20,10 @@
 name: Build release APK
 
 on:
+  # Publishing a release is explicit: push a version-intent tag or dispatch
+  # manually. Ordinary merges to main are validated by ci.yml, not released.
   push:
-    branches: [main]
+    tags: ["qirtas-v*"]
   workflow_dispatch:
 
 jobs:
