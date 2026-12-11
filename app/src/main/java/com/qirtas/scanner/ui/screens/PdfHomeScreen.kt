@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.qirtas.scanner.LanguageManager
 import com.qirtas.scanner.R
+import com.qirtas.scanner.storage.MediaStoreCompat
 import com.qirtas.scanner.ThemeManager
 import com.qirtas.scanner.pdf.PdfTools
 import com.qirtas.scanner.ui.PdfViewModel
@@ -460,21 +461,12 @@ fun PdfHomeScreen(
                         }) { Text(stringResource(R.string.ocr_copy)) }
                         TextButton(onClick = {
                             scope.launch(Dispatchers.IO) {
-                                val values = ContentValues().apply {
-                                    put(MediaStore.MediaColumns.DISPLAY_NAME, "Qirtas-ocr.txt")
-                                    put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-                                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Qirtas")
-                                }
-                                val uri = context.contentResolver.insert(
-                                    MediaStore.Files.getContentUri("external"), values
-                                )
-                                uri?.let {
-                                    context.contentResolver.openOutputStream(it)?.use { out ->
-                                        out.write(state.text.toByteArray())
-                                    }
-                                }
+                                val fileName = "Qirtas-ocr.txt"
+                                val saved = MediaStoreCompat.save(
+                                    context, fileName, "text/plain", "Download/Qirtas"
+                                ) { out -> out.write(state.text.toByteArray()) }
                                 withContext(Dispatchers.Main) {
-                                    status = context.getString(R.string.ocr_saved_txt)
+                                    status = if (saved) context.getString(R.string.ocr_saved_txt, MediaStoreCompat.displayLocation(context, "Download/Qirtas", fileName)) else context.getString(R.string.status_txt_failed)
                                     ocrState = OcrUiState.Idle
                                 }
                             }

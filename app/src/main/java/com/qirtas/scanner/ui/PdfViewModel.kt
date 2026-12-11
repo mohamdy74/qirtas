@@ -17,6 +17,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.qirtas.scanner.R
+import com.qirtas.scanner.storage.MediaStoreCompat
 import com.qirtas.scanner.data.DatabaseProvider
 import com.qirtas.scanner.data.PdfFile
 import com.qirtas.scanner.pdf.Bookmark
@@ -632,18 +633,9 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         displayName: String,
         mime: String,
         write: (OutputStream) -> Unit
-    ): Boolean {
-        val resolver = getApplication<Application>().contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-            put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Qirtas")
-        }
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return false
-        resolver.openOutputStream(uri)?.use { out -> write(out) }
-        return true
-    }
+    ): Boolean = MediaStoreCompat.save(
+        getApplication<Application>(), displayName, mime, "Pictures/Qirtas", write
+    )
 
     /**
      * Pulls every embedded image out of the PDF into Downloads/Qirtas.

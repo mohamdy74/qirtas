@@ -558,15 +558,14 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                 put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/Qirtas")
             }
             val resolver = getApplication<Application>().contentResolver
-            val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: return@withContext null
-            resolver.openOutputStream(uri)?.use { out ->
-                finalFile.inputStream().use { it.copyTo(out) }
-            }
+            val saved = com.qirtas.scanner.storage.MediaStoreCompat.save(
+                app, fileName, "application/pdf", "Download/Qirtas"
+            ) { out -> finalFile.inputStream().use { it.copyTo(out) } }
+            if (!saved) return@withContext null
             // F20: no bitmap list exists any more — every page bitmap
             // was decoded and recycled inside exportPdfFromFiles, on
             // all paths including failure/cancel. Nothing left to recycle.
-            fileName
+            com.qirtas.scanner.storage.MediaStoreCompat.displayLocation(app, "Download/Qirtas", fileName)
         }
 
     /** Local backup (v1): one zip with manifest + page images + PDFs + expenses.

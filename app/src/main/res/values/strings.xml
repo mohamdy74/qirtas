@@ -129,7 +129,7 @@
     <string name="ocr_no_text">No text found on this page.</string>
     <string name="ocr_failed">Text recognition failed.</string>
     <string name="ocr_save_txt">Save as TXT</string>
-    <string name="ocr_saved_txt">Text saved to Downloads/Qirtas</string>
+    <string name="ocr_saved_txt">Text saved to %1$s</string>
     <string name="ocr_copy">Copy</string>
     <string name="ocr_copied">Copied</string>
     <string name="ocr_close">Close</string>
@@ -137,13 +137,13 @@
     <string name="share_pdf_button">Share PDF</string>
     <string name="pdf_password_label">PDF password (optional)</string>
     <string name="run_ocr_button">Run OCR (EN+AR)</string>
-    <string name="status_pdf_saved">PDF saved to Downloads/Qirtas/%1$s</string>
+    <string name="status_pdf_saved">PDF saved: %1$s</string>
     <string name="status_pdf_failed">PDF export failed</string>
     <string name="status_save_failed">Save failed</string>
     <string name="pdf_corrupt">This PDF is damaged and can\'t be opened.</string>
     <string name="pdf_password_protected">This PDF is password-protected and can\'t be opened here.</string>
-    <string name="status_jpg_saved">JPGs saved to Downloads/Qirtas</string>
-    <string name="status_txt_saved">TXT saved to Downloads/Qirtas</string>
+    <string name="status_jpg_saved">JPGs saved to %1$s</string>
+    <string name="status_txt_saved">TXT saved to %1$s</string>
     <string name="status_share_failed">Share failed</string>
     <string name="status_ocr_done">OCR done (%1$d chars)</string>
     <string name="status_ocr_unavailable">OCR unavailable — models not installed yet</string>
@@ -192,7 +192,8 @@
     <string name="target_2mb">Under 2 MB</string>
     <string name="status_compressed_saved_size">Saved %1$s (%2$.1f MB)</string>
     <string name="export_docx">Export Word</string>
-    <string name="status_docx_saved">Saved %1$s</string>
+    <string name="status_docx_saved">Saved %1$s to %2$s</string>
+    <string name="status_txt_failed">Could not save the text file.</string>
     <string name="status_docx_failed">Word export failed</string>
     <string name="status_no_ocr_for_docx">No text found — run OCR first</string>
     <string name="add_to_expenses">Add to expenses</string>
