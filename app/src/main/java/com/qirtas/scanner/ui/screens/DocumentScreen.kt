@@ -318,6 +318,8 @@ fun DocumentScreen(
                                 context.getString(R.string.status_docx_saved, fileName)
                             } else context.getString(R.string.status_saved_app_storage)
                         }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: OutOfMemoryError) {
                         withContext(Dispatchers.Main) { status = context.getString(R.string.status_docx_failed) }
                     } catch (e: Exception) {

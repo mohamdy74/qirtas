@@ -673,6 +673,9 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                 if (!file.renameTo(shareFile)) file.copyTo(shareFile, overwrite = true)
                 if (!shareFile.isFile || shareFile.length() == 0L) throw IOException("share PDF is empty")
                 shareFile
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                shareFile.delete()
+                throw e
             } catch (e: Exception) {
                 shareFile.delete()
                 null
