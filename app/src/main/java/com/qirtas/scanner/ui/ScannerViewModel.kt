@@ -855,18 +855,54 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
     /** Saves a processed bitmap over the page file (P0-3: atomic replace). */
     suspend fun saveProcessedBitmap(page: Page, bitmap: Bitmap, presetName: String): Boolean =
         withContext(Dispatchers.IO) {
-            if (!writeJpegAtomically(bitmap, pageFile(page))) {
+            val original = pageFile(page)
+            val replacement = File(docsDir, "page_${page.id}_edited_${System.nanoTime()}.jpg")
+            if (!writeJpegAtomically(bitmap, replacement)) {
                 _notice.value = getApplication<Application>().getString(R.string.status_save_failed)
                 return@withContext false
             }
             try {
-                dao.updatePage(page.copy(filter = presetName))
+                val updated = page.copy(imagePath = replacement.name, filter = presetName)
+                dao.updatePage(updated)
+                val persisted = dao.page(page.id)
+                if (persisted?.imagePath != replacement.name) {
+                    throw IOException("edited page path was not committed")
+                }
+                // The database now points at the complete new image. The old
+                // image is safe to remove only after that commit is verified.
+                original.delete()
+                refresh()
                 true
             } catch (e: kotlinx.coroutines.CancellationException) {
+                // Keep both files: the Room transaction may have committed
+                // immediately before cancellation was delivered.
                 throw e
             } catch (e: Exception) {
-                _notice.value = getApplication<Application>().getString(R.string.status_save_failed)
-                false
+                val committed = try {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        dao.page(page.id)?.imagePath == replacement.name
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                when (committed) {
+                    true -> {
+                        original.delete()
+                        refresh()
+                        true
+                    }
+                    false -> {
+                        replacement.delete()
+                        _notice.value = getApplication<Application>().getString(R.string.status_save_failed)
+                        false
+                    }
+                    null -> {
+                        // Preserve both files if the commit state cannot be
+                        // determined; an orphan is safer than a broken page.
+                        _notice.value = getApplication<Application>().getString(R.string.status_save_failed)
+                        false
+                    }
+                }
             }
         }
 
