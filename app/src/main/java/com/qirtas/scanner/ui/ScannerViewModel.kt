@@ -212,119 +212,57 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun isDecodableImage(file: File): Boolean {
-        if (!file.isFile || file.length() == 0L) return false
-        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, options)
-        return options.outWidth > 0 && options.outHeight > 0
-    }
-
-    private fun copyUriToStagedImage(uri: Uri, stagedFile: File): Boolean {
-        return try {
-            val input = getApplication<Application>().contentResolver.openInputStream(uri)
-                ?: return false
-            input.use { source -> FileOutputStream(stagedFile).use { source.copyTo(it) } }
-            isDecodableImage(stagedFile)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            stagedFile.delete()
-            throw e
-        } catch (e: Exception) {
-            stagedFile.delete()
-            false
-        }
-    }
-
-    /** Creates a document from a captured photo only after the image is safely staged. */
+    /** Creates a document from a freshly captured photo. Returns the new page id. */
     suspend fun addCapturedPhoto(photoFile: File, presetName: String = FilterPipeline.FilterPreset.AS_CAPTURED.name): Long =
         withContext(Dispatchers.IO) {
-            val staged = File(docsDir, "capture-${java.util.UUID.randomUUID()}.tmp")
-            var docId: Long? = null
-            var pageFile: File? = null
-            try {
-                photoFile.copyTo(staged, overwrite = true)
-                if (!isDecodableImage(staged)) throw IOException("captured image is invalid")
-                val date = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
-                    .format(java.util.Date())
-                val insertedDocId = dao.insertDocument(Document(title = "Scan $date"))
-                docId = insertedDocId
-                val target = File(docsDir, "doc_${insertedDocId}_p0.jpg")
-                pageFile = target
-                if (!staged.renameTo(target)) {
-                    staged.copyTo(target, overwrite = true)
-                    staged.delete()
-                }
-                val pageId = dao.insertPage(
-                    Page(docId = insertedDocId, orderIndex = 0, imagePath = target.name, filter = presetName)
-                )
-                refresh()
-                pageId
-            } catch (e: Throwable) {
-                staged.delete()
-                pageFile?.delete()
-                docId?.let { id ->
-                    try {
-                        withContext(kotlinx.coroutines.NonCancellable) { dao.deleteDocument(id) }
-                    } catch (_: Exception) { }
-                }
-                throw e
-            } finally {
-                staged.delete()
-            }
+            val docId = dao.insertDocument(
+                Document(title = "Scan ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date())}")
+            )
+            val pageFile = File(docsDir, "doc_${docId}_p0.jpg")
+            photoFile.copyTo(pageFile, overwrite = true)
+            val pageId = dao.insertPage(
+                Page(docId = docId, orderIndex = 0, imagePath = pageFile.name, filter = presetName)
+            )
+            refresh()
+            pageId
         }
 
     /**
-     * Creates ONE document from valid gallery images. Files are staged
-     * before the Room document is inserted, so a failed picker/copy cannot
-     * leave an empty document or a truncated page in the library.
+     * Creates ONE document from imported gallery images, one page per
+     * image, and returns the new page ids in order. Imported images go
+     * through the same Review flow (crop + filters) as captured photos —
+     * filters apply before OCR and PDF export, never after.
      */
     suspend fun importImageUris(uris: List<Uri>): List<Long> =
         withContext(Dispatchers.IO) {
             val app = getApplication<Application>()
-            val stagedFiles = mutableListOf<File>()
-            try {
-                for (uri in uris) {
-                    val staged = File(docsDir, "import-${java.util.UUID.randomUUID()}.tmp")
-                    if (copyUriToStagedImage(uri, staged)) stagedFiles.add(staged)
-                    else staged.delete()
+            val date = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+                .format(java.util.Date())
+            val docId = dao.insertDocument(
+                Document(title = app.getString(R.string.imported_images_title, date))
+            )
+            val ids = mutableListOf<Long>()
+            uris.forEachIndexed { i, uri ->
+                val pageFile = File(docsDir, "doc_${docId}_p$i.jpg")
+                val copied = try {
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(pageFile).use { input.copyTo(it) }
+                    } != null
+                } catch (e: Exception) {
+                    false
                 }
-                if (stagedFiles.isEmpty()) return@withContext emptyList()
-
-                val date = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
-                    .format(java.util.Date())
-                val docId = dao.insertDocument(
-                    Document(title = app.getString(R.string.imported_images_title, date))
+                if (!copied) return@forEachIndexed
+                ids += dao.insertPage(
+                    Page(
+                        docId = docId,
+                        orderIndex = i,
+                        imagePath = pageFile.name,
+                        filter = FilterPipeline.FilterPreset.AS_CAPTURED.name
+                    )
                 )
-                val pageFiles = mutableListOf<File>()
-                val ids = mutableListOf<Long>()
-                try {
-                    stagedFiles.forEachIndexed { index, staged ->
-                        val target = File(docsDir, "doc_${docId}_p$index.jpg")
-                        pageFiles.add(target)
-                        if (!staged.renameTo(target)) {
-                            staged.copyTo(target, overwrite = true)
-                            staged.delete()
-                        }
-                        ids += dao.insertPage(
-                            Page(
-                                docId = docId,
-                                orderIndex = index,
-                                imagePath = target.name,
-                                filter = FilterPipeline.FilterPreset.AS_CAPTURED.name
-                            )
-                        )
-                    }
-                } catch (e: Throwable) {
-                    pageFiles.forEach { it.delete() }
-                    try {
-                        withContext(kotlinx.coroutines.NonCancellable) { dao.deleteDocument(docId) }
-                    } catch (_: Exception) { }
-                    throw e
-                }
-                refresh()
-                ids
-            } finally {
-                stagedFiles.forEach { it.delete() }
             }
+            refresh()
+            ids
         }
 
     /**
@@ -864,11 +802,8 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteDocument(docId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
-            // Remove the Room row first. If the DB operation fails, the
-            // original page files remain intact and the document is usable.
-            val pages = dao.pagesOf(docId)
+            dao.pagesOf(docId).forEach { pageFile(it).delete() }
             dao.deleteDocument(docId)
-            pages.forEach { pageFile(it).delete() }
             refresh()
         }
     }
