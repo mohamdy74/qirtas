@@ -254,10 +254,15 @@ fun DocumentScreen(
                         }
                     }
                     withContext(Dispatchers.Main) {
-                        status = if (savedCount == pages.size && savedCount > 0) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) context.getString(R.string.status_jpg_saved)
-                            else context.getString(R.string.status_saved_app_storage)
-                        } else context.getString(R.string.status_save_failed)
+                        status = when {
+                            savedCount == 0 -> context.getString(R.string.status_save_failed)
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> context.getString(
+                                R.string.status_jpg_exported_count, savedCount, pages.size
+                            )
+                            else -> context.getString(
+                                R.string.status_jpg_exported_count_app, savedCount, pages.size
+                            )
+                        }
                     }
                 }
             }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.export_jpg), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
