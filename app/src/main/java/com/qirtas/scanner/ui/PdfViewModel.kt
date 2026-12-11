@@ -19,6 +19,7 @@ import androidx.work.WorkManager
 import com.qirtas.scanner.R
 import com.qirtas.scanner.data.DatabaseProvider
 import com.qirtas.scanner.data.PdfFile
+import com.qirtas.scanner.security.SafeFilePaths
 import com.qirtas.scanner.pdf.Bookmark
 import com.qirtas.scanner.pdf.LongOperation
 import com.qirtas.scanner.pdf.MemoryGuard
@@ -394,7 +395,7 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
-    fun pdfFile(record: PdfFile): File = File(pdfsDir, record.fileName)
+    fun pdfFile(record: PdfFile): File = SafeFilePaths.childOf(pdfsDir, record.fileName)
 
     fun fileNameFor(base: String, suffix: String): String {
         val clean = base.replace(Regex("[^A-Za-z0-9_\\- .]"), "_")

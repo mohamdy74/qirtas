@@ -500,7 +500,8 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             val ocrTexts = pages.map { it.ocrText }
             val pageFiles = pages.map { pageFile(it) }
             if (pageFiles.any { !it.exists() }) return@withContext null
-            val tmp = File(app.cacheDir, "export_${docId}.pdf")
+            val shareDir = File(app.cacheDir, "shared").apply { mkdirs() }
+            val tmp = File(shareDir, "export_${docId}.pdf")
             cancelRequested.set(false)
             try {
                 com.qirtas.scanner.pdf.PdfExporter.exportPdfFromFiles(
@@ -522,7 +523,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                 val signature = SignatureStampManager.loadDefaultSignature(getApplication())
                 if (signature != null) {
                     try {
-                        val out = File(getApplication<Application>().cacheDir, "export_${docId}_stamped.pdf")
+                        val out = File(File(getApplication<Application>().cacheDir, "shared").apply { mkdirs() }, "export_${docId}_stamped.pdf")
                         com.qirtas.scanner.pdf.PdfAnnotations.stampAllPages(
                             tmp, signature,
                             SignatureStampManager.getPosition(getApplication()),
@@ -544,7 +545,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             } else tmp
             val finalFile = if (password.isNullOrBlank()) stamped
             else try {
-                File(getApplication<Application>().cacheDir, "export_${docId}_protected.pdf").also {
+                File(File(getApplication<Application>().cacheDir, "shared").apply { mkdirs() }, "export_${docId}_protected.pdf").also {
                     com.qirtas.scanner.pdf.PdfSecurity.protectPdf(stamped, it, password)
                 }
             } catch (e: IOException) {

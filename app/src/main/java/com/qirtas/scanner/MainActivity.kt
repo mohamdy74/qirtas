@@ -3,6 +3,7 @@ package com.qirtas.scanner
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.qirtas.scanner.security.IncomingDocumentPolicy
 import android.os.Bundle
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
@@ -150,8 +151,18 @@ class MainActivity : FragmentActivity() {
      * (tapping a PDF/image in a file manager), or null for anything
      * else (normal launch, shortcut, share).
      */
-    private fun extractViewUri(intent: Intent): Uri? =
-        if (intent.action == Intent.ACTION_VIEW) intent.data else null
+    private fun isSupportedIncomingUri(uri: Uri, declaredMime: String?): Boolean {
+        if (!IncomingDocumentPolicy.isAllowedUriScheme(uri.scheme)) return false
+        val actualMime = runCatching { contentResolver.getType(uri) }.getOrNull()
+        val mime = actualMime?.takeIf { IncomingDocumentPolicy.isSupportedMime(it) } ?: declaredMime
+        return IncomingDocumentPolicy.isSupportedMime(mime)
+    }
+
+    private fun extractViewUri(intent: Intent): Uri? {
+        if (intent.action != Intent.ACTION_VIEW) return null
+        val uri = intent.data ?: return null
+        return uri.takeIf { isSupportedIncomingUri(it, intent.type) }
+    }
 
     /**
      * Share-to-Qirtas (v1): pulls the shared stream URI(s) out of a
@@ -159,18 +170,22 @@ class MainActivity : FragmentActivity() {
      * else (normal launch, shortcut).
      */
     private fun extractSharedUris(intent: Intent): List<Uri> {
-        return when (intent.action) {
-            Intent.ACTION_SEND -> {
-                @Suppress("DEPRECATION")
-                val uri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-                listOfNotNull(uri)
+        val candidates = try {
+            when (intent.action) {
+                Intent.ACTION_SEND -> {
+                    @Suppress("DEPRECATION")
+                    listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+                }
+                Intent.ACTION_SEND_MULTIPLE -> {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) ?: emptyList()
+                }
+                else -> emptyList()
             }
-            Intent.ACTION_SEND_MULTIPLE -> {
-                @Suppress("DEPRECATION")
-                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) ?: emptyList()
-            }
-            else -> emptyList()
+        } catch (_: Exception) {
+            return emptyList()
         }
+        return candidates.filter { isSupportedIncomingUri(it, intent.type) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
