@@ -139,6 +139,7 @@
     <string name="run_ocr_button">Run OCR (EN+AR)</string>
     <string name="status_pdf_saved">PDF saved to Downloads/Qirtas/%1$s</string>
     <string name="status_pdf_failed">PDF export failed</string>
+    <string name="status_saved_app_storage">Saved in Qirtas app storage (Android/data)</string>
     <string name="status_save_failed">Save failed</string>
     <string name="pdf_corrupt">This PDF is damaged and can\'t be opened.</string>
     <string name="pdf_password_protected">This PDF is password-protected and can\'t be opened here.</string>

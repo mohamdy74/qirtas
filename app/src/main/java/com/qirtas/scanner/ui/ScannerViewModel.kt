@@ -550,127 +550,134 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
      *  files, drawn, and recycled — the old code loaded EVERY full-res
      *  page bitmap into one list (~2.4 GB for 50 12MP pages) and only
      *  recycled on the success path. Progress + cancel included. */
+    private suspend fun buildPdfExportFile(
+        docId: Long,
+        password: String?,
+        stamp: Boolean
+    ): Pair<File, String>? {
+        val app = getApplication<Application>()
+        val doc = dao.document(docId) ?: return null
+        val pages = dao.pagesOf(docId)
+        if (pages.isEmpty()) return null
+        val pageFiles = pages.map { pageFile(it) }
+        if (pageFiles.any { !it.isFile || it.length() == 0L }) return null
+        val ocrTexts = pages.map { it.ocrText }
+        val suffix = System.nanoTime()
+        val tmp = File(app.cacheDir, "export_${docId}_$suffix.pdf")
+        var stamped: File? = null
+        var finalFile: File? = null
+        var succeeded = false
+        cancelRequested.set(false)
+        try {
+            com.qirtas.scanner.pdf.PdfExporter.exportPdfFromFiles(
+                pageFiles, tmp, ocrTexts, dpi = doc.exportDpi
+            ) { done, total ->
+                _operation.value = LongOperation(
+                    R.string.operation_exporting_pdf, done, total, LongOperation.Source.SCAN
+                )
+                !cancelRequested.get()
+            }
+
+            val stampedFile = if (stamp) {
+                val signature = SignatureStampManager.loadDefaultSignature(app)
+                if (signature != null) {
+                    val out = File(app.cacheDir, "export_${docId}_${suffix}_stamped.pdf")
+                    stamped = out
+                    try {
+                        com.qirtas.scanner.pdf.PdfAnnotations.stampAllPages(
+                            tmp, signature,
+                            SignatureStampManager.getPosition(app),
+                            SignatureStampManager.getWidthPt(app),
+                            out
+                        )
+                        out
+                    } finally {
+                        if (!signature.isRecycled) signature.recycle()
+                    }
+                } else tmp
+            } else tmp
+            stamped = stampedFile
+
+            val finalOutput = if (password.isNullOrBlank()) stampedFile else {
+                val protectedFile = File(app.cacheDir, "export_${docId}_${suffix}_protected.pdf")
+                finalFile = protectedFile
+                com.qirtas.scanner.pdf.PdfSecurity.protectPdf(stampedFile, protectedFile, password)
+                protectedFile
+            }
+            finalFile = finalOutput
+            val safeTitle = doc.title.replace(Regex("[/\\:*?\"<>|]"), "_").trim()
+                .ifBlank { "Qirtas" }
+            val fileName = "$safeTitle.pdf"
+            succeeded = true
+            finalOutput to fileName
+        } catch (e: OperationCancelledException) {
+            _notice.value = app.getString(R.string.operation_cancelled)
+            null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: OutOfMemoryError) {
+            _notice.value = app.getString(R.string.pdf_corrupt)
+            null
+        } catch (e: Exception) {
+            _notice.value = app.getString(R.string.pdf_corrupt)
+            null
+        } finally {
+            _operation.value = null
+            if (!succeeded) {
+                tmp.delete()
+                stamped?.takeIf { it != tmp }?.delete()
+                finalFile?.takeIf { it != tmp && it != stamped }?.delete()
+            } else {
+                tmp.takeIf { it != finalFile }?.delete()
+                stamped?.takeIf { it != finalFile && it != tmp }?.delete()
+            }
+        }
+    }
+
     suspend fun exportPdfToDownloads(docId: Long, password: String? = null, stamp: Boolean = false): String? =
         withContext(Dispatchers.IO) {
+            val built = buildPdfExportFile(docId, password, stamp) ?: return@withContext null
+            val (file, fileName) = built
             val app = getApplication<Application>()
-            val doc = dao.document(docId) ?: return@withContext null
-            val pages = dao.pagesOf(docId)
-            if (pages.isEmpty()) return@withContext null
-            val ocrTexts = pages.map { it.ocrText }
-            val pageFiles = pages.map { pageFile(it) }
-            if (pageFiles.any { !it.isFile || it.length() == 0L }) return@withContext null
-
-            val suffix = System.nanoTime()
-            val tmp = File(app.cacheDir, "export_${docId}_$suffix.pdf")
-            var stamped: File? = null
-            var finalFile: File? = null
-            cancelRequested.set(false)
             try {
-                com.qirtas.scanner.pdf.PdfExporter.exportPdfFromFiles(
-                    pageFiles, tmp, ocrTexts, dpi = doc.exportDpi
-                ) { done, total ->
-                    _operation.value = LongOperation(
-                        R.string.operation_exporting_pdf, done, total, LongOperation.Source.SCAN
-                    )
-                    !cancelRequested.get()
-                }
-
-                val stampedFile = if (stamp) {
-                    val signature = SignatureStampManager.loadDefaultSignature(app)
-                    if (signature != null) {
-                        val out = File(app.cacheDir, "export_${docId}_${suffix}_stamped.pdf")
-                        stamped = out
-                        try {
-                            com.qirtas.scanner.pdf.PdfAnnotations.stampAllPages(
-                                tmp, signature,
-                                SignatureStampManager.getPosition(app),
-                                SignatureStampManager.getWidthPt(app),
-                                out
-                            )
-                            out
-                        } finally {
-                            if (!signature.isRecycled) signature.recycle()
-                        }
-                    } else tmp
-                } else tmp
-                stamped = stampedFile
-
-                val finalOutput = if (password.isNullOrBlank()) stampedFile else {
-                    val protectedFile = File(app.cacheDir, "export_${docId}_${suffix}_protected.pdf")
-                    finalFile = protectedFile
-                    com.qirtas.scanner.pdf.PdfSecurity.protectPdf(stampedFile, protectedFile, password)
-                    protectedFile
-                }
-                finalFile = finalOutput
-
-                val safeTitle = doc.title.replace(Regex("[\\/\\:*?\"<>|]"), "_").trim()
-                    .ifBlank { "Qirtas" }
-                val fileName = "$safeTitle.pdf"
-                if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
-                    // Scoped public Downloads is unavailable before API 29.
-                    // Use app-specific external storage rather than invoking
-                    // MediaStore.Downloads/RELATIVE_PATH on an unsupported OS.
-                    val base = app.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)
-                        ?: File(app.filesDir, "Downloads")
-                    val dir = File(base, "Qirtas")
-                    if (!dir.exists() && !dir.mkdirs()) throw IOException("cannot create Downloads folder")
-                    val destination = File(dir, fileName)
-                    val staged = File(dir, "${fileName}.tmp-$suffix")
-                    try {
-                        FileOutputStream(staged).use { output ->
-                            finalOutput.inputStream().use { it.copyTo(output) }
-                            output.fd.sync()
-                        }
-                        if (destination.exists() && !destination.delete()) throw IOException("cannot replace export")
-                        if (!staged.renameTo(destination)) throw IOException("cannot finalize export")
-                    } finally {
-                        staged.delete()
-                    }
-                } else {
-                    val values = android.content.ContentValues().apply {
-                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/pdf")
-                        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/Qirtas")
-                        put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
-                    }
-                    val resolver = app.contentResolver
-                    val uri = resolver.insert(android.net.Uri.parse("content://media/external/downloads"), values)
-                        ?: throw IOException("cannot create Downloads entry")
-                    try {
-                        val output = resolver.openOutputStream(uri)
-                            ?: throw IOException("cannot open Downloads output stream")
-                        output.use { out -> finalOutput.inputStream().use { it.copyTo(out) } }
-                        val published = resolver.update(
-                            uri,
-                            android.content.ContentValues().apply {
-                                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
-                            },
-                            null,
-                            null
-                        )
-                        if (published <= 0) throw IOException("cannot publish Downloads entry")
-                    } catch (e: Exception) {
-                        try { resolver.delete(uri, null, null) } catch (_: Exception) { }
-                        throw e
-                    }
-                }
-                fileName
-            } catch (e: OperationCancelledException) {
-                _notice.value = app.getString(R.string.operation_cancelled)
-                null
+                val saved = com.qirtas.scanner.storage.PublicMediaWriter.write(
+                    app,
+                    fileName,
+                    "application/pdf",
+                    "Download/Qirtas",
+                    android.net.Uri.parse("content://media/external/downloads")
+                ) { output -> file.inputStream().use { it.copyTo(output) } }
+                if (saved) fileName else null
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
-            } catch (e: OutOfMemoryError) {
-                _notice.value = app.getString(R.string.pdf_corrupt)
-                null
             } catch (e: Exception) {
                 _notice.value = app.getString(R.string.pdf_corrupt)
                 null
             } finally {
-                _operation.value = null
-                tmp.delete()
-                stamped?.takeIf { it != tmp }?.delete()
-                finalFile?.takeIf { it != tmp && it != stamped }?.delete()
+                file.delete()
+            }
+        }
+
+    /** Creates a cache PDF specifically for ACTION_SEND; it is retained until a later cleanup pass. */
+    suspend fun exportPdfForSharing(docId: Long, password: String? = null, stamp: Boolean = false): File? =
+        withContext(Dispatchers.IO) {
+            val built = buildPdfExportFile(docId, password, stamp) ?: return@withContext null
+            val (file, _) = built
+            val app = getApplication<Application>()
+            val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+            app.cacheDir.listFiles { candidate ->
+                candidate.name.startsWith("qirtas-share-") && candidate.lastModified() < cutoff
+            }?.forEach { it.delete() }
+            val shareFile = File(app.cacheDir, "qirtas-share-${docId}-${System.nanoTime()}.pdf")
+            try {
+                if (!file.renameTo(shareFile)) file.copyTo(shareFile, overwrite = true)
+                if (!shareFile.isFile || shareFile.length() == 0L) throw IOException("share PDF is empty")
+                shareFile
+            } catch (e: Exception) {
+                shareFile.delete()
+                null
+            } finally {
+                file.delete()
             }
         }
 
