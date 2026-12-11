@@ -901,7 +901,9 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
             // No await on the enqueue result: the poll loop below treats a
             // not-yet-present WorkInfo as "keep waiting".
             wm.enqueue(request)
-            while (true) {
+            var result: PdfFile? = null
+            var finished = false
+            while (!finished) {
                 delay(500)
                 val info = wm.getWorkInfoById(request.id).get() ?: continue
                 val progress = info.progress
@@ -918,7 +920,8 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                     WorkInfo.State.SUCCEEDED -> {
                         _operation.value = null
                         currentWorkId = null
-                        return register(dest, dest.name)
+                        result = register(dest, dest.name)
+                        finished = true
                     }
                     WorkInfo.State.FAILED -> {
                         dest.delete()
@@ -930,20 +933,21 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                         } else {
                             app.getString(R.string.status_compress_failed)
                         }
-                        return null
+                        finished = true
                     }
                     WorkInfo.State.CANCELLED -> {
                         dest.delete()
                         _operation.value = null
                         currentWorkId = null
                         _notice.value = app.getString(R.string.operation_cancelled)
-                        return null
+                        finished = true
                     }
                     else -> {
                         if (cancelRequested.get()) wm.cancelWorkById(request.id)
                     }
                 }
             }
+            result
         } catch (e: CancellationException) {
             wm.cancelWorkById(request.id)
             dest.delete()
