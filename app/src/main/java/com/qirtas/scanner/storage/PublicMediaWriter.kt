@@ -4,15 +4,15 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
 import java.io.FileOutputStream
 import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.util.concurrent.CancellationException
 
-/** Writes a complete file to MediaStore (API 29+) or app-specific external storage (API 24-28). */
+/** Writes a complete file to MediaStore (API 29+) or app-specific external storage (API 24–28). */
 object PublicMediaWriter {
     fun write(
         context: Context,
@@ -22,24 +22,24 @@ object PublicMediaWriter {
         collectionUri: Uri,
         writer: (OutputStream) -> Unit
     ): Boolean {
-        val safeName = displayName.replace(Regex("[/\\:*?\"<>|]"), "_").trim()
-            .ifBlank { "Qirtas-export" }
-        if (safeName == "." || safeName == "..") return false
+        val destination = PublicMediaWriterPolicy.resolve(relativePath) ?: return false
+        val safeName = PublicMediaWriterPolicy.sanitizeDisplayName(displayName)
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            val root = relativePath.substringBefore('/')
-            val directoryType = when (root) {
-                Environment.DIRECTORY_PICTURES -> Environment.DIRECTORY_PICTURES
-                Environment.DIRECTORY_DOWNLOADS -> Environment.DIRECTORY_DOWNLOADS
-                else -> Environment.DIRECTORY_DOCUMENTS
-            }
-            val child = relativePath.substringAfter('/', "")
-            val base = context.getExternalFilesDir(directoryType) ?: File(context.filesDir, directoryType)
-            val directory = if (child.isBlank()) base else File(base, child)
+            val base = context.getExternalFilesDir(destination.directoryType)
+                ?: File(context.filesDir, destination.directoryType)
+            val directory = File(base, destination.childDirectory)
             if (!directory.exists() && !directory.mkdirs()) return false
-            val destination = File(directory, safeName)
-            val staged = File(directory, "$safeName.tmp-${System.nanoTime()}")
+
+            val target = File(directory, safeName)
+            val staged = File(directory, ".$safeName.tmp-${System.nanoTime()}")
+            var backup: File? = null
             return try {
+                if (target.exists()) {
+                    val backupFile = File(directory, ".$safeName.backup-${System.nanoTime()}")
+                    if (!target.renameTo(backupFile)) throw IOException("cannot preserve previous export")
+                    backup = backupFile
+                }
                 var bytesWritten = 0L
                 FileOutputStream(staged).use { output ->
                     val counting = object : FilterOutputStream(output) {
@@ -56,13 +56,23 @@ object PublicMediaWriter {
                     counting.flush()
                     output.fd.sync()
                 }
-                if (bytesWritten <= 0L || staged.length() == 0L) throw IOException("export produced no bytes")
-                if (destination.exists() && !destination.delete()) throw IOException("cannot replace export")
-                if (!staged.renameTo(destination)) throw IOException("cannot finalize export")
+                if (bytesWritten <= 0L || staged.length() == 0L) {
+                    throw IOException("export produced no bytes")
+                }
+                if (!staged.renameTo(target)) throw IOException("cannot finalize export")
+                backup?.delete()
                 true
+            } catch (e: CancellationException) {
+                staged.delete()
+                restoreBackup(target, backup)
+                throw e
             } catch (e: OutOfMemoryError) {
+                staged.delete()
+                restoreBackup(target, backup)
                 false
             } catch (e: Exception) {
+                staged.delete()
+                restoreBackup(target, backup)
                 false
             } finally {
                 staged.delete()
@@ -72,7 +82,7 @@ object PublicMediaWriter {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, destination.mediaStoreRelativePath)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val resolver = context.contentResolver
@@ -103,12 +113,21 @@ object PublicMediaWriter {
             )
             if (published <= 0) throw IOException("cannot publish export")
             true
+        } catch (e: CancellationException) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
         } catch (e: OutOfMemoryError) {
-            try { resolver.delete(uri, null, null) } catch (_: Exception) { }
+            runCatching { resolver.delete(uri, null, null) }
             false
         } catch (e: Exception) {
-            try { resolver.delete(uri, null, null) } catch (_: Exception) { }
+            runCatching { resolver.delete(uri, null, null) }
             false
+        }
+    }
+
+    private fun restoreBackup(target: File, backup: File?) {
+        if (backup?.exists() == true && !target.exists() && !backup.renameTo(target)) {
+            android.util.Log.e("PublicMediaWriter", "Could not restore previous export: ${target.name}")
         }
     }
 }
