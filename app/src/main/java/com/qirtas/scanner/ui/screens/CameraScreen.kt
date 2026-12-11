@@ -508,19 +508,23 @@ fun CameraScreen(
                         TextButton(onClick = {
                             showPermissionDialog = false
                             if (permissionPermanentlyDenied) {
-                                context.startActivity(
-                                    Intent(
-                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                        Uri.fromParts("package", context.packageName, null)
+                                safeLaunch {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.fromParts("package", context.packageName, null)
+                                        )
                                     )
-                                )
+                                }
                             } else {
                                 com.qirtas.scanner.diagnostics.Crumbs.mark("camera.permission.request")
-                                PickerBypass.requestPermission(
-                                    context as Activity,
-                                    Manifest.permission.CAMERA,
-                                    PickerCodes.CAMERA_PERMISSION
-                                ) { granted -> onCameraPermissionResult(granted) }
+                                safeLaunch {
+                                    PickerBypass.requestPermission(
+                                        context as Activity,
+                                        Manifest.permission.CAMERA,
+                                        PickerCodes.CAMERA_PERMISSION
+                                    ) { granted -> onCameraPermissionResult(granted) }
+                                }
                             }
                         }) {
                             Text(
