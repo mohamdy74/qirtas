@@ -501,6 +501,9 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                         tesseractMutex.withLock { tesseract().recognize(bitmap) }
                     }
                 }
+            } catch (e: OutOfMemoryError) {
+                com.qirtas.scanner.diagnostics.Crumbs.mark("ocr.oom mode=$mode")
+                null
             } catch (e: Exception) {
                 null
             }
@@ -576,6 +579,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                     val signature = SignatureStampManager.loadDefaultSignature(app)
                     if (signature != null) {
                         val out = File(app.cacheDir, "export_${docId}_${suffix}_stamped.pdf")
+                        stamped = out
                         try {
                             com.qirtas.scanner.pdf.PdfAnnotations.stampAllPages(
                                 tmp, signature,
@@ -592,9 +596,10 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                 stamped = stampedFile
 
                 val finalOutput = if (password.isNullOrBlank()) stampedFile else {
-                    File(app.cacheDir, "export_${docId}_${suffix}_protected.pdf").also {
-                        com.qirtas.scanner.pdf.PdfSecurity.protectPdf(stampedFile, it, password)
-                    }
+                    val protectedFile = File(app.cacheDir, "export_${docId}_${suffix}_protected.pdf")
+                    finalFile = protectedFile
+                    com.qirtas.scanner.pdf.PdfSecurity.protectPdf(stampedFile, protectedFile, password)
+                    protectedFile
                 }
                 finalFile = finalOutput
 
@@ -726,16 +731,23 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         // internal filesDir/backup/ when external storage is unavailable.
         val dir = app.getExternalFilesDir("backup")
             ?: File(app.filesDir, "backup")
+        val staged = File(dir, "$fileName.tmp-${System.nanoTime()}")
         return try {
-            dir.mkdirs()
+            if (!dir.exists() && !dir.mkdirs()) throw IOException("cannot create backup folder")
             val dest = File(dir, fileName)
-            tmp.inputStream().use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
+            FileOutputStream(staged).use { output ->
+                tmp.inputStream().use { it.copyTo(output) }
+                output.fd.sync()
             }
+            if (staged.length() == 0L) throw IOException("backup archive is empty")
+            if (dest.exists() && !dest.delete()) throw IOException("cannot replace previous backup")
+            if (!staged.renameTo(dest)) throw IOException("cannot finalize backup")
             true
         } catch (e: Exception) {
             android.util.Log.w("Backup", "App-folder backup failed", e)
             false
+        } finally {
+            staged.delete()
         }
     }
 
@@ -795,16 +807,21 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
      * failure (temp deleted, original untouched).
      */
     private fun writeJpegAtomically(bitmap: Bitmap, target: File): Boolean {
-        val tmp = File(target.parentFile, "${target.name}.tmp-${System.currentTimeMillis()}")
+        val tmp = File(target.parentFile, "${target.name}.tmp-${System.nanoTime()}")
         return try {
             FileOutputStream(tmp).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)) {
+                    throw IOException("JPEG encoder failed")
+                }
                 out.fd.sync()
             }
-            if (!tmp.renameTo(target)) {
+            if (tmp.length() == 0L || !tmp.renameTo(target)) {
                 tmp.delete()
                 false
             } else true
+        } catch (e: OutOfMemoryError) {
+            tmp.delete()
+            false
         } catch (e: Exception) {
             tmp.delete()
             false
@@ -812,20 +829,30 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Saves a processed bitmap over the page file (P0-3: atomic replace). */
-    suspend fun saveProcessedBitmap(page: Page, bitmap: Bitmap, presetName: String) {
+    suspend fun saveProcessedBitmap(page: Page, bitmap: Bitmap, presetName: String): Boolean =
         withContext(Dispatchers.IO) {
-            if (writeJpegAtomically(bitmap, pageFile(page))) {
-                dao.updatePage(page.copy(filter = presetName))
-            } else {
+            if (!writeJpegAtomically(bitmap, pageFile(page))) {
                 _notice.value = getApplication<Application>().getString(R.string.status_save_failed)
+                return@withContext false
+            }
+            try {
+                dao.updatePage(page.copy(filter = presetName))
+                true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _notice.value = getApplication<Application>().getString(R.string.status_save_failed)
+                false
             }
         }
-    }
 
     fun deleteDocument(docId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
-            dao.pagesOf(docId).forEach { pageFile(it).delete() }
+            // Remove the Room row first. If the DB operation fails, the
+            // original page files remain intact and the document is usable.
+            val pages = dao.pagesOf(docId)
             dao.deleteDocument(docId)
+            pages.forEach { pageFile(it).delete() }
             refresh()
         }
     }

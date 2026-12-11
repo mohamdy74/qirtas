@@ -650,8 +650,11 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                     write(output)
                     output.fd.sync()
                 }
+                if (staged.length() == 0L) return false
                 if (destination.exists() && !destination.delete()) return false
                 staged.renameTo(destination)
+            } catch (e: OutOfMemoryError) {
+                false
             } catch (e: Exception) {
                 false
             } finally {
@@ -669,7 +672,22 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
             ?: return false
         return try {
             val output = resolver.openOutputStream(uri) ?: throw IOException("cannot open image output")
-            output.use(write)
+            var bytesWritten = 0L
+            output.use { stream ->
+                val counting = object : java.io.FilterOutputStream(stream) {
+                    override fun write(value: Int) {
+                        out.write(value)
+                        bytesWritten++
+                    }
+                    override fun write(buffer: ByteArray, offset: Int, length: Int) {
+                        out.write(buffer, offset, length)
+                        bytesWritten += length
+                    }
+                }
+                write(counting)
+                counting.flush()
+            }
+            if (bytesWritten <= 0L) throw IOException("image encoder produced no bytes")
             val published = resolver.update(
                 uri,
                 ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
@@ -678,6 +696,9 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
             )
             if (published <= 0) throw IOException("cannot publish image output")
             true
+        } catch (e: OutOfMemoryError) {
+            try { resolver.delete(uri, null, null) } catch (_: Exception) { }
+            false
         } catch (e: Exception) {
             try { resolver.delete(uri, null, null) } catch (_: Exception) { }
             false
@@ -1282,13 +1303,18 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                 val tmp = File(dest.parentFile, "${dest.name}.tmp-${System.currentTimeMillis()}")
                 try {
                     FileOutputStream(tmp).use { out ->
-                        bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)) {
+                            throw IOException("JPEG encoder failed")
+                        }
                         out.fd.sync()
                     }
-                    if (!tmp.renameTo(dest)) {
+                    if (tmp.length() == 0L || !tmp.renameTo(dest)) {
                         tmp.delete()
                         null
                     } else dest
+                } catch (e: OutOfMemoryError) {
+                    tmp.delete()
+                    null
                 } catch (e: Exception) {
                     tmp.delete()
                     null
