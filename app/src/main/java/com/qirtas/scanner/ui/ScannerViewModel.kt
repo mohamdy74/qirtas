@@ -496,15 +496,11 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     OcrEnginePref.Mode.AUTO -> try {
                         paddle().recognize(bitmap)
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
                     } catch (e: Exception) {
                         // PaddleOCR unavailable (models missing?) — try Tesseract.
                         tesseractMutex.withLock { tesseract().recognize(bitmap) }
                     }
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
             } catch (e: OutOfMemoryError) {
                 com.qirtas.scanner.diagnostics.Crumbs.mark("ocr.oom mode=$mode")
                 null
@@ -524,13 +520,6 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         val bmp = loadBitmap(pageFile(page), maxSide = 1024) ?: return@withContext 0
         val degrees = try {
             tesseractMutex.withLock { tesseract().detectOrientationDegrees(bmp) }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            bmp.recycle()
-            throw e
-        } catch (e: OutOfMemoryError) {
-            bmp.recycle()
-            com.qirtas.scanner.diagnostics.Crumbs.mark("ocr.orientation.oom")
-            return@withContext 0
         } catch (e: Exception) {
             0
         }
@@ -538,22 +527,16 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             bmp.recycle()
             return@withContext 0
         }
-        val matrix = android.graphics.Matrix().apply { postRotate(degrees.toFloat()) }
-        val rotated = try {
-            Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
-        } catch (e: OutOfMemoryError) {
-            bmp.recycle()
-            com.qirtas.scanner.diagnostics.Crumbs.mark("ocr.orientation.rotate.oom")
-            return@withContext 0
-        }
+        val matrix = android.graphics.Matrix()
+        matrix.postRotate(degrees.toFloat())
+        val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
         bmp.recycle()
         // P0-3: atomic replace — a crash mid-write must not destroy the
         // only copy of this scanned page.
-        val written = try {
-            withContext(Dispatchers.IO) { writeJpegAtomically(rotated, pageFile(page)) }
-        } finally {
-            if (!rotated.isRecycled) rotated.recycle()
+        val written = withContext(Dispatchers.IO) {
+            writeJpegAtomically(rotated, pageFile(page))
         }
+        rotated.recycle()
         if (!written) return@withContext 0
         degrees
     }
@@ -855,54 +838,18 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
     /** Saves a processed bitmap over the page file (P0-3: atomic replace). */
     suspend fun saveProcessedBitmap(page: Page, bitmap: Bitmap, presetName: String): Boolean =
         withContext(Dispatchers.IO) {
-            val original = pageFile(page)
-            val replacement = File(docsDir, "page_${page.id}_edited_${System.nanoTime()}.jpg")
-            if (!writeJpegAtomically(bitmap, replacement)) {
+            if (!writeJpegAtomically(bitmap, pageFile(page))) {
                 _notice.value = getApplication<Application>().getString(R.string.status_save_failed)
                 return@withContext false
             }
             try {
-                val updated = page.copy(imagePath = replacement.name, filter = presetName)
-                dao.updatePage(updated)
-                val persisted = dao.page(page.id)
-                if (persisted?.imagePath != replacement.name) {
-                    throw IOException("edited page path was not committed")
-                }
-                // The database now points at the complete new image. The old
-                // image is safe to remove only after that commit is verified.
-                original.delete()
-                refresh()
+                dao.updatePage(page.copy(filter = presetName))
                 true
             } catch (e: kotlinx.coroutines.CancellationException) {
-                // Keep both files: the Room transaction may have committed
-                // immediately before cancellation was delivered.
                 throw e
             } catch (e: Exception) {
-                val committed = try {
-                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                        dao.page(page.id)?.imagePath == replacement.name
-                    }
-                } catch (_: Exception) {
-                    null
-                }
-                when (committed) {
-                    true -> {
-                        original.delete()
-                        refresh()
-                        true
-                    }
-                    false -> {
-                        replacement.delete()
-                        _notice.value = getApplication<Application>().getString(R.string.status_save_failed)
-                        false
-                    }
-                    null -> {
-                        // Preserve both files if the commit state cannot be
-                        // determined; an orphan is safer than a broken page.
-                        _notice.value = getApplication<Application>().getString(R.string.status_save_failed)
-                        false
-                    }
-                }
+                _notice.value = getApplication<Application>().getString(R.string.status_save_failed)
+                false
             }
         }
 

@@ -139,9 +139,7 @@
     <string name="run_ocr_button">تشغيل OCR (إنجليزي+عربي)</string>
     <string name="status_pdf_saved">تم حفظ PDF في Downloads/Qirtas/%1$s</string>
     <string name="status_pdf_failed">فشل تصدير PDF</string>
-    <string name="status_saved_app_storage">تم الحفظ في مساحة تخزين تطبيق قرطاس</string>
-    <string name="status_jpg_exported_count">تم تصدير %1$d من %2$d صفحة إلى Pictures/Qirtas</string>
-    <string name="status_jpg_exported_count_app">تم حفظ %1$d من %2$d صفحة في مساحة تخزين تطبيق قرطاس</string>
+    <string name="status_saved_app_storage">تم الحفظ في مساحة تخزين التطبيق (Android/data)</string>
     <string name="status_save_failed">فشل الحفظ</string>
     <string name="pdf_corrupt">هذا الملف تالف ولا يمكن فتحه.</string>
     <string name="pdf_password_protected">هذا الملف محمي بكلمة سر ولا يمكن فتحه هنا.</string>
