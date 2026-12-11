@@ -41,6 +41,8 @@
     <string name="import_images">تحويل الصور إلى PDF</string>
     <string name="search_pdfs">ابحث في ملفات PDF…</string>
     <string name="empty_pdfs">لا توجد ملفات PDF بعد — استورد ملفًا، أو حوّل الصور إلى PDF.</string>
+    <string name="files_no_search_results">لا توجد ملفات PDF تطابق البحث. جرّب اسمًا آخر.</string>
+    <string name="files_selected_count">تم تحديد %1$d ملفات</string>
     <string name="share">مشاركة</string>
     <string name="print">طباعة</string>
     <string name="export_images">تصدير الصور</string>

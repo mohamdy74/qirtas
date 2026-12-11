@@ -64,6 +64,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -190,7 +193,7 @@ fun FilesScreen(
         OutlinedTextField(
             value = query,
             onValueChange = { viewModel.setQuery(it) },
-            placeholder = { Text(stringResource(R.string.search_pdfs)) },
+            label = { Text(stringResource(R.string.search_pdfs)) },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             singleLine = true,
             modifier = Modifier
@@ -284,6 +287,10 @@ fun FilesScreen(
                     .fillMaxWidth()
                     .padding(bottom = 8.dp)
             ) {
+                Text(
+                    text = stringResource(R.string.files_selected_count, selectedRecords.size),
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -359,7 +366,7 @@ fun FilesScreen(
             }
         }
         if (ordered.isEmpty()) {
-            Text(stringResource(R.string.empty_pdfs))
+            Text(stringResource(if (query.isBlank()) R.string.empty_pdfs else R.string.files_no_search_results))
         } else if (listView) {
             LazyColumn(
                 contentPadding = PaddingValues(bottom = 16.dp),
@@ -426,7 +433,12 @@ fun FilesScreen(
             }
         }
         if (status.isNotEmpty()) {
-            Text(text = status, modifier = Modifier.padding(vertical = 8.dp))
+            Text(
+                text = status,
+                modifier = Modifier
+                    .padding(vertical = 8.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+            )
         }
         previewRecord?.let { record ->
             QuickPreviewDialog(
@@ -571,7 +583,7 @@ private fun FileCard(
             Checkbox(
                 checked = selected,
                 onCheckedChange = onSelectChange,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(48.dp)
             )
             Text(
                 text = bidiWrap(record.name),
@@ -579,7 +591,7 @@ private fun FileCard(
                 maxLines = 1,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                 Icon(
                     Icons.Filled.Delete,
                     contentDescription = stringResource(R.string.delete_file)
@@ -727,9 +739,9 @@ private fun FileRow(
         Checkbox(
             checked = selected,
             onCheckedChange = onSelectChange,
-            modifier = Modifier.size(36.dp)
+            modifier = Modifier.size(48.dp)
         )
-        IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
             Icon(
                 Icons.Filled.Delete,
                 contentDescription = stringResource(R.string.delete_file)
