@@ -37,6 +37,8 @@ import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -336,15 +338,23 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
             return thumbRenderer
         }
         closeThumbRenderer()
+        val pfd = try {
+            ParcelFileDescriptor.open(pdfFile(record), ParcelFileDescriptor.MODE_READ_ONLY)
+        } catch (e: Exception) {
+            return null
+        }
         return try {
-            val pfd = ParcelFileDescriptor.open(pdfFile(record), ParcelFileDescriptor.MODE_READ_ONLY)
             val renderer = PdfRenderer(pfd)
             thumbPfd = pfd
             thumbRenderer = renderer
             thumbRendererId = record.id
             thumbRendererModified = modified
             renderer
+        } catch (e: OutOfMemoryError) {
+            try { pfd.close() } catch (_: Exception) { }
+            throw e
         } catch (e: Exception) {
+            try { pfd.close() } catch (_: Exception) { }
             null
         }
     }
@@ -371,10 +381,12 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
-        closeThumbRenderer()
         super.onCleared()
         unregisterMemoryPressure?.invoke()
         unregisterMemoryPressure = null
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            thumbMutex.withLock { closeThumbRenderer() }
+        }
     }
 
     suspend fun findPdfFile(id: Long): PdfFile? =
@@ -411,18 +423,47 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         return candidate
     }
 
-    private suspend fun register(file: File, displayName: String): PdfFile {
-        val count = withContext(Dispatchers.IO) { PdfTools.pageCount(file) }
-        val record = PdfFile(
-            name = displayName.removeSuffix(".pdf"),
-            fileName = file.name,
-            pageCount = count,
-            sizeBytes = file.length(),
-            sortOrder = System.currentTimeMillis()
-        )
-        val id = dao.insertPdfFile(record)
-        refresh()
-        return record.copy(id = id)
+    private fun hasPdfHeader(file: File): Boolean = try {
+        if (!file.isFile || file.length() < 5L) false
+        else file.inputStream().use { input ->
+            val buffer = ByteArray(1024)
+            var count = 0
+            while (count < buffer.size) {
+                val read = input.read(buffer, count, buffer.size - count)
+                if (read <= 0) break
+                count += read
+            }
+            String(buffer, 0, count, Charsets.ISO_8859_1).contains("%PDF-")
+        }
+    } catch (e: Exception) {
+        false
+    }
+
+    private suspend fun register(
+        file: File,
+        displayName: String,
+        expectedPageCount: Int? = null
+    ): PdfFile {
+        try {
+            if (!hasPdfHeader(file)) throw IOException("PDF output is empty or invalid")
+            // Encrypted PDFs cannot be parsed without their password. The
+            // protection operation passes the unchanged source page count.
+            val count = expectedPageCount ?: PdfTools.pageCount(file)
+            if (count <= 0) throw IOException("PDF output is not readable")
+            val record = PdfFile(
+                name = displayName.removeSuffix(".pdf"),
+                fileName = file.name,
+                pageCount = count,
+                sizeBytes = file.length(),
+                sortOrder = System.currentTimeMillis()
+            )
+            val id = dao.insertPdfFile(record)
+            refresh()
+            return record.copy(id = id)
+        } catch (e: Throwable) {
+            file.delete()
+            throw e
+        }
     }
 
     /**
@@ -444,7 +485,10 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
      * opened or the copy fails; the partial file is deleted. */
     private fun copyUriToFile(resolver: android.content.ContentResolver, uri: Uri, dest: File): Boolean {
         return try {
-            val input = resolver.openInputStream(uri) ?: return false
+            val input = resolver.openInputStream(uri) ?: run {
+                dest.delete()
+                return false
+            }
             input.use { source ->
                 dest.outputStream().use { output -> source.copyTo(output) }
             }
@@ -452,6 +496,9 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: CancellationException) {
             dest.delete()
             throw e
+        } catch (e: OutOfMemoryError) {
+            dest.delete()
+            false
         } catch (e: Exception) {
             dest.delete()
             false
@@ -480,8 +527,15 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                 false
             }
             if (copied) {
-                register(dest, displayName)
-                imported++
+                try {
+                    register(dest, displayName)
+                    imported++
+                } catch (e: CancellationException) {
+                    dest.delete()
+                    throw e
+                } catch (e: Exception) {
+                    dest.delete()
+                }
             } else {
                 dest.delete()
             }
@@ -503,8 +557,20 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
             dest.delete()
             false
         }
-        if (copied) register(dest, displayName)
-        else { dest.delete(); null }
+        if (!copied) {
+            dest.delete()
+            null
+        } else {
+            try {
+                register(dest, displayName)
+            } catch (e: CancellationException) {
+                dest.delete()
+                throw e
+            } catch (e: Exception) {
+                dest.delete()
+                null
+            }
+        }
     }
 
     /**
@@ -513,8 +579,8 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun deletePdf(record: PdfFile) {
         viewModelScope.launch(Dispatchers.IO) {
-            pdfFile(record).delete()
             dao.deletePdfFile(record.id)
+            pdfFile(record).delete()
             refresh()
         }
     }
@@ -542,6 +608,11 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     /** Restores a trashed PDF to the library. */
     fun restorePdf(record: PdfFile) {
         viewModelScope.launch(Dispatchers.IO) {
+            val file = pdfFile(record)
+            if (!hasPdfHeader(file) || record.pageCount <= 0) {
+                _notice.value = getApplication<Application>().getString(R.string.pdf_corrupt)
+                return@launch
+            }
             dao.updatePdfFile(record.copy(deletedAt = null))
             refresh()
         }
@@ -552,8 +623,10 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             val cutoff = System.currentTimeMillis() - com.qirtas.scanner.pdf.TrashBin.RETENTION_MS
             val expired = dao.trashedPdfFiles().filter { it.deletedAt != null && it.deletedAt < cutoff }
-            expired.forEach { pdfFile(it).delete() }
-            if (expired.isNotEmpty()) dao.purgeTrash(cutoff)
+            if (expired.isNotEmpty()) {
+                dao.purgeTrash(cutoff)
+                expired.forEach { pdfFile(it).delete() }
+            }
             _trash.value = dao.trashedPdfFiles()
         }
     }
@@ -561,8 +634,9 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     /** Permanently deletes ALL trashed files right now (file + record). */
     fun emptyTrash() {
         viewModelScope.launch(Dispatchers.IO) {
-            dao.trashedPdfFiles().forEach { pdfFile(it).delete() }
+            val files = dao.trashedPdfFiles().map { pdfFile(it) }
             dao.emptyTrash()
+            files.forEach { it.delete() }
             refresh()
         }
     }
@@ -576,12 +650,27 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         val destName = fileNameFor(clean, "").removeSuffix(" - .pdf") + ".pdf"
         val dest = File(pdfsDir, destName)
         if (dest.exists()) return@withContext false
-        if (!pdfFile(record).renameTo(dest)) return@withContext false
-        dao.updatePdfFile(
-            record.copy(name = clean, fileName = dest.name, sizeBytes = dest.length())
-        )
-        refresh()
-        true
+        val source = pdfFile(record)
+        if (!source.isFile) return@withContext false
+        try {
+            source.copyTo(dest, overwrite = false)
+            if (!hasPdfHeader(dest)) throw IOException("renamed PDF copy is invalid")
+            dao.updatePdfFile(
+                record.copy(name = clean, fileName = dest.name, sizeBytes = dest.length())
+            )
+            source.delete()
+            refresh()
+            true
+        } catch (e: CancellationException) {
+            dest.delete()
+            throw e
+        } catch (e: OutOfMemoryError) {
+            dest.delete()
+            false
+        } catch (e: Exception) {
+            dest.delete()
+            false
+        }
     }
 
     /**
@@ -839,10 +928,10 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
             .build()
         currentWorkId = request.id
         cancelRequested.set(false)
-        // No await on the enqueue result: the poll loop below treats a
-        // not-yet-present WorkInfo as "keep waiting".
-        wm.enqueue(request)
         try {
+            // No await on the enqueue result: the poll loop below treats a
+            // not-yet-present WorkInfo as "keep waiting".
+            wm.enqueue(request)
             while (true) {
                 delay(500)
                 val info = wm.getWorkInfoById(request.id).get() ?: continue
@@ -863,6 +952,7 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                         return register(dest, dest.name)
                     }
                     WorkInfo.State.FAILED -> {
+                        dest.delete()
                         _operation.value = null
                         currentWorkId = null
                         val error = info.outputData.getString(LargeOperationWorker.KEY_ERROR)
@@ -874,6 +964,7 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                         return null
                     }
                     WorkInfo.State.CANCELLED -> {
+                        dest.delete()
                         _operation.value = null
                         currentWorkId = null
                         _notice.value = app.getString(R.string.operation_cancelled)
@@ -884,6 +975,15 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            wm.cancelWorkById(request.id)
+            dest.delete()
+            throw e
+        } catch (e: Exception) {
+            wm.cancelWorkById(request.id)
+            dest.delete()
+            _notice.value = app.getString(R.string.status_compress_failed)
+            null
         } finally {
             _operation.value = null
             currentWorkId = null
@@ -971,7 +1071,7 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         guardPdf(null) {
             val dest = uniqueFile(fileNameFor(record.name, "protected"))
             PdfSecurity.protectPdf(pdfFile(record), dest, password)
-            register(dest, dest.name)
+            register(dest, dest.name, expectedPageCount = record.pageCount)
         }
     }
 
@@ -1045,6 +1145,9 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                     val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
                     BitmapFactory.decodeFile(file.absolutePath, opts)?.also { thumbCache.put(key, it) }
                 } else null
+            } catch (e: OutOfMemoryError) {
+                com.qirtas.scanner.diagnostics.Crumbs.mark("pdf.thumbnail.disk.oom pdf=${record.id} page=$pageIndex")
+                null
             } catch (e: Exception) {
                 null
             }
@@ -1062,6 +1165,9 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: OutOfMemoryError) {
+            com.qirtas.scanner.diagnostics.Crumbs.mark("pdf.thumbnail.oom pdf=${record.id} page=$pageIndex")
             null
         } catch (e: Exception) {
             null
@@ -1076,56 +1182,89 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     // Must be called with thumbMutex held, on Dispatchers.IO.
     private fun renderThumbnailLocked(record: PdfFile, pageIndex: Int, key: String, dpi: Float): Bitmap? {
         val rendered = try {
-            val renderer = openThumbRenderer(record) ?: return null
-            if (pageIndex < 0 || pageIndex >= renderer.pageCount) return null
-            val page = renderer.openPage(pageIndex)
-            try {
-                val maxSide = 400
-                val scale = maxSide.toFloat() / maxOf(page.width, page.height).toFloat()
-                val width = maxOf(1, (page.width * scale).toInt())
-                val height = maxOf(1, (page.height * scale).toInt())
-                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
-                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                bitmap
-            } finally {
-                page.close()
+            val renderer = openThumbRenderer(record)
+            if (renderer == null || pageIndex !in 0 until renderer.pageCount) {
+                null
+            } else {
+                val page = renderer.openPage(pageIndex)
+                var pageBitmap: Bitmap? = null
+                try {
+                    val maxSide = 400
+                    val scale = maxSide.toFloat() / maxOf(page.width, page.height).toFloat()
+                    val width = maxOf(1, (page.width * scale).toInt())
+                    val height = maxOf(1, (page.height * scale).toInt())
+                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
+                    pageBitmap = bitmap
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    bitmap
+                } catch (e: OutOfMemoryError) {
+                    pageBitmap?.recycle()
+                    throw e
+                } catch (e: Exception) {
+                    pageBitmap?.recycle()
+                    throw e
+                } finally {
+                    page.close()
+                }
             }
+        } catch (e: OutOfMemoryError) {
+            com.qirtas.scanner.diagnostics.Crumbs.mark("pdf.thumbnail.render.oom pdf=${record.id} page=$pageIndex")
+            return null
         } catch (e: Exception) {
             null
         }
         var bitmap = rendered
         if (bitmap == null) {
-            // Fallback: PdfBox, for password-protected or corrupt PDFs.
+            // PdfRenderer may reject a file the PdfBox backend can still read.
             bitmap = try {
                 PdfTools.renderPage(pdfFile(record), pageIndex, dpi)
+            } catch (e: OutOfMemoryError) {
+                com.qirtas.scanner.diagnostics.Crumbs.mark("pdf.thumbnail.fallback.oom pdf=${record.id} page=$pageIndex")
+                return null
             } catch (e: Exception) {
                 null
             }
         }
         val source = bitmap ?: return null
         // Keep the cache bounded: downscale the PdfBox fallback to maxSide 400.
-        val finalBitmap = if (maxOf(source.width, source.height) > 400) {
-            val scale = 400f / maxOf(source.width, source.height).toFloat()
-            val scaled = Bitmap.createScaledBitmap(
-                source,
-                maxOf(1, (source.width * scale).toInt()),
-                maxOf(1, (source.height * scale).toInt()),
-                true
-            )
-            source.recycle()
-            scaled
-        } else {
-            source
+        val finalBitmap = try {
+            if (maxOf(source.width, source.height) > 400) {
+                val scale = 400f / maxOf(source.width, source.height).toFloat()
+                val scaled = Bitmap.createScaledBitmap(
+                    source,
+                    maxOf(1, (source.width * scale).toInt()),
+                    maxOf(1, (source.height * scale).toInt()),
+                    true
+                )
+                source.recycle()
+                scaled
+            } else source
+        } catch (e: OutOfMemoryError) {
+            if (!source.isRecycled) source.recycle()
+            com.qirtas.scanner.diagnostics.Crumbs.mark("pdf.thumbnail.scale.oom pdf=${record.id} page=$pageIndex")
+            return null
         }
         try {
             val file = thumbFile(record, pageIndex)
             file.parentFile?.mkdirs()
             java.io.FileOutputStream(file).use { out ->
-                finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                if (!finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)) file.delete()
             }
+        } catch (e: OutOfMemoryError) {
+            thumbFile(record, pageIndex).delete()
+            if (!finalBitmap.isRecycled) finalBitmap.recycle()
+            com.qirtas.scanner.diagnostics.Crumbs.mark("pdf.thumbnail.cachewrite.oom pdf=${record.id} page=$pageIndex")
+            return null
         } catch (e: Exception) {
+            thumbFile(record, pageIndex).delete()
         }
-        thumbCache.put(key, finalBitmap)
+        try {
+            thumbCache.put(key, finalBitmap)
+        } catch (e: OutOfMemoryError) {
+            if (!finalBitmap.isRecycled) finalBitmap.recycle()
+            com.qirtas.scanner.diagnostics.Crumbs.mark("pdf.thumbnail.lru.oom pdf=${record.id} page=$pageIndex")
+            return null
+        }
         return finalBitmap
     }
 
@@ -1154,8 +1293,14 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         return withContext(Dispatchers.IO) {
             thumbMutex.withLock {
                 val file = pdfFile(record)
-                val renderer = openThumbRenderer(record)
+                val renderer = try {
+                    openThumbRenderer(record)
+                } catch (e: OutOfMemoryError) {
+                    com.qirtas.scanner.diagnostics.Crumbs.mark("pdf.viewer.open.oom pdf=${record.id}")
+                    return@withLock null
+                }
                 if (renderer != null) {
+                    var renderedBitmap: Bitmap? = null
                     try {
                         val page = renderer.openPage(pageIndex)
                         try {
@@ -1170,15 +1315,22 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                                 maxOf(1, (width * scale).toInt()),
                                 maxOf(1, (height * scale).toInt()),
                                 Bitmap.Config.ARGB_8888
-                                )
+                            )
+                            renderedBitmap = bitmap
                             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                             return@withLock bitmap
                         } finally {
                             page.close()
                         }
                     } catch (e: CancellationException) {
+                        renderedBitmap?.recycle()
                         throw e
+                    } catch (e: OutOfMemoryError) {
+                        renderedBitmap?.recycle()
+                        com.qirtas.scanner.diagnostics.Crumbs.mark("pdf.viewer.render.oom pdf=${record.id} page=$pageIndex")
+                        return@withLock null
                     } catch (e: Exception) {
+                        renderedBitmap?.recycle()
                         null
                     }
                 }
@@ -1300,7 +1452,7 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) {
             try {
                 val dest = pdfEditFile(pdfId, pageIndex)
-                val tmp = File(dest.parentFile, "${dest.name}.tmp-${System.currentTimeMillis()}")
+                val tmp = File(dest.parentFile, "${dest.name}.tmp-${System.nanoTime()}")
                 try {
                     FileOutputStream(tmp).use { out ->
                         if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)) {

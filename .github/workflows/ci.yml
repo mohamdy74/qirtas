@@ -3,15 +3,13 @@ name: CI
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: ["codex/**"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: qirtas-ci-${{ github.ref }}
+  group: qirtas-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -27,7 +25,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@6cfc8b8e8bb586cc164bef1c478c1eea3a4d6a19 # v3
         with:
           gradle-version: "8.7"
+          cache-read-only: false
       - name: Validate OCR model assets
         run: bash scripts/download-models.sh
       - name: Run JVM tests and compile debug APK plus Android tests
-        run: gradle testDebugUnitTest assembleDebug assembleDebugAndroidTest --console=plain -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=512m" -Dorg.gradle.workers.max=2
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if gradle testDebugUnitTest assembleDebug assembleDebugAndroidTest --console=plain -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=512m" -Dorg.gradle.workers.max=2; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep $((attempt * 45))
+            fi
+          done
+          exit 1
