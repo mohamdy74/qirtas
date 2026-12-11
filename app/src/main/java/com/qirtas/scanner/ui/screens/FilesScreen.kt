@@ -64,6 +64,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -288,7 +289,7 @@ fun FilesScreen(
                     .padding(bottom = 8.dp)
             ) {
                 Text(
-                    text = stringResource(R.string.files_selected_count, selectedRecords.size),
+                    text = pluralStringResource(R.plurals.files_selected_count, selectedRecords.size, selectedRecords.size),
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                 )
                 Row(

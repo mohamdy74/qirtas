@@ -42,7 +42,14 @@
     <string name="search_pdfs">ابحث في ملفات PDF…</string>
     <string name="empty_pdfs">لا توجد ملفات PDF بعد — استورد ملفًا، أو حوّل الصور إلى PDF.</string>
     <string name="files_no_search_results">لا توجد ملفات PDF تطابق البحث. جرّب اسمًا آخر.</string>
-    <string name="files_selected_count">تم تحديد %1$d ملفات</string>
+    <plurals name="files_selected_count">
+        <item quantity="zero">لم يتم تحديد أي ملفات</item>
+        <item quantity="one">تم تحديد ملف واحد</item>
+        <item quantity="two">تم تحديد ملفين</item>
+        <item quantity="few">تم تحديد %1$d ملفات</item>
+        <item quantity="many">تم تحديد %1$d ملفًا</item>
+        <item quantity="other">تم تحديد %1$d ملف</item>
+    </plurals>
     <string name="share">مشاركة</string>
     <string name="print">طباعة</string>
     <string name="export_images">تصدير الصور</string>
