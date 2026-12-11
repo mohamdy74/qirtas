@@ -18,6 +18,13 @@ internal object IncomingDocumentPolicy {
             normalized in supportedImageMimes
     }
 
+    fun isGenericMime(mime: String): Boolean {
+        val normalized = mime.substringBefore(';').trim().lowercase()
+        return normalized == "application/octet-stream" ||
+            normalized == "application/binary" ||
+            normalized == "binary/octet-stream"
+    }
+
     fun isImageMime(mime: String?): Boolean {
         val normalized = mime?.substringBefore(';')?.trim()?.lowercase() ?: return false
         return normalized in supportedImageMimes

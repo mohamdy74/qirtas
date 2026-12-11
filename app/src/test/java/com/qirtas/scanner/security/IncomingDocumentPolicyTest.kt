@@ -21,6 +21,8 @@ class IncomingDocumentPolicyTest {
         assertTrue(IncomingDocumentPolicy.isSupportedMime("image/jpeg"))
         assertTrue(IncomingDocumentPolicy.isSupportedMime("image/png; charset=binary"))
         assertTrue(IncomingDocumentPolicy.isImageMime("image/webp"))
+        assertTrue(IncomingDocumentPolicy.isGenericMime("application/octet-stream"))
+        assertFalse(IncomingDocumentPolicy.isGenericMime("image/svg+xml"))
         assertFalse(IncomingDocumentPolicy.isSupportedMime("image/svg+xml"))
         assertFalse(IncomingDocumentPolicy.isSupportedMime("text/html"))
         assertFalse(IncomingDocumentPolicy.isSupportedMime("*/*"))

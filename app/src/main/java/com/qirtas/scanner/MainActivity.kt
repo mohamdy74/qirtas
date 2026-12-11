@@ -154,7 +154,11 @@ class MainActivity : FragmentActivity() {
     private fun isSupportedIncomingUri(uri: Uri, declaredMime: String?): Boolean {
         if (!IncomingDocumentPolicy.isAllowedUriScheme(uri.scheme)) return false
         val actualMime = runCatching { contentResolver.getType(uri) }.getOrNull()
-        val mime = actualMime?.takeIf { IncomingDocumentPolicy.isSupportedMime(it) } ?: declaredMime
+        val mime = when {
+            actualMime == null -> declaredMime
+            IncomingDocumentPolicy.isGenericMime(actualMime) -> declaredMime
+            else -> actualMime
+        }
         return IncomingDocumentPolicy.isSupportedMime(mime)
     }
 
