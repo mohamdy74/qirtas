@@ -512,7 +512,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         var finalFile: File? = null
         var succeeded = false
         cancelRequested.set(false)
-        try {
+        return try {
             com.qirtas.scanner.pdf.PdfExporter.exportPdfFromFiles(
                 pageFiles, tmp, ocrTexts, dpi = doc.exportDpi
             ) { done, total ->
