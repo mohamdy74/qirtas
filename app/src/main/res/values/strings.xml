@@ -41,6 +41,11 @@
     <string name="import_images">Images → PDF</string>
     <string name="search_pdfs">Search PDFs…</string>
     <string name="empty_pdfs">No PDFs yet — import one, or turn images into a PDF.</string>
+    <string name="files_no_search_results">No PDFs match this search. Try a different name.</string>
+    <plurals name="files_selected_count">
+        <item quantity="one">%1$d file selected</item>
+        <item quantity="other">%1$d files selected</item>
+    </plurals>
     <string name="share">Share</string>
     <string name="print">Print</string>
     <string name="export_images">Export images</string>
