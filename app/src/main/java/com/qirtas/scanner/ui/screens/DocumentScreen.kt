@@ -1,10 +1,8 @@
 package com.qirtas.scanner.ui.screens
 
-import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.provider.MediaStore
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -252,7 +250,9 @@ fun DocumentScreen(
                         }
                     }
                     withContext(Dispatchers.Main) { status = context.getString(R.string.status_jpg_saved, MediaStoreCompat.displayLocation(context, "Pictures/Qirtas", "${title}_p1.jpg")) }
-                    } catch (e: Throwable) {
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
                         withContext(Dispatchers.Main) { status = "JPG export failed" }
                     }
                 }

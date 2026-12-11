@@ -552,12 +552,6 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                 return@withContext null
             }
             val fileName = "${doc.title.replace(Regex("[^A-Za-z0-9_\\- ]"), "_")}.pdf"
-            val values = android.content.ContentValues().apply {
-                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/pdf")
-                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/Qirtas")
-            }
-            val resolver = getApplication<Application>().contentResolver
             val saved = com.qirtas.scanner.storage.MediaStoreCompat.save(
                 app, fileName, "application/pdf", "Download/Qirtas"
             ) { out -> finalFile.inputStream().use { it.copyTo(out) } }
