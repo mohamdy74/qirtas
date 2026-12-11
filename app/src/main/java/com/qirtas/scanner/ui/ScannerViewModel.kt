@@ -13,6 +13,7 @@ import com.qirtas.scanner.SignatureStampManager
 import com.qirtas.scanner.data.DatabaseProvider
 import com.qirtas.scanner.data.Document
 import com.qirtas.scanner.data.DocumentTagCrossRef
+import com.qirtas.scanner.data.DocumentFileRecovery
 import com.qirtas.scanner.data.Expense
 import com.qirtas.scanner.data.Folder
 import com.qirtas.scanner.data.Page
@@ -85,7 +86,26 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
     }
 
-    init { refresh() }
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            recoverDocumentFiles()
+            refresh()
+        }
+    }
+
+    /**
+     * Repairs file/Room crash windows left by staged imports or deletion.
+     * A staged temp file is never committed; a promoted page_*.jpg without
+     * a Room row was promoted before a process death; a .deleting file is
+     * restored when its Room row survived, otherwise it is purged.
+     */
+    private suspend fun recoverDocumentFiles() {
+        val referenced = dao.allPageImagePaths().toSet()
+        val result = DocumentFileRecovery.recover(docsDir, referenced)
+        if (result.failures > 0) {
+            android.util.Log.w("ScannerViewModel", "Document file recovery had ${result.failures} failures")
+        }
+    }
 
     fun refresh() {
         viewModelScope.launch {
@@ -751,7 +771,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                 dao.pagesOf(docId).forEach { page ->
                     val source = pageFile(page)
                     if (source.exists()) {
-                        val tombstone = File(docsDir, ".${source.name}.${UUID.randomUUID()}.deleting")
+                        val tombstone = File(docsDir, ".${source.name}.deleting")
                         if (!source.renameTo(tombstone)) {
                             throw IOException("Unable to stage page file for deletion: ${source.name}")
                         }
