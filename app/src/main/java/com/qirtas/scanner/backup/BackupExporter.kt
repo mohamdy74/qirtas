@@ -2,7 +2,6 @@ package com.qirtas.scanner.backup
 
 import android.util.JsonWriter
 import com.qirtas.scanner.data.ScannerDao
-import com.qirtas.scanner.security.SafeFilePaths
 import java.io.File
 import java.io.OutputStreamWriter
 import java.util.zip.ZipEntry
@@ -100,7 +99,7 @@ object BackupExporter {
             zip.closeEntry()
             for (doc in documents) {
                 for (page in dao.pagesOf(doc.id)) {
-                    val file = SafeFilePaths.childOf(docsDir, page.imagePath)
+                    val file = File(docsDir, page.imagePath)
                     if (!file.exists()) continue
                     zip.putNextEntry(ZipEntry("documents/${doc.id}/page${page.orderIndex}.jpg"))
                     file.inputStream().use { it.copyTo(zip) }
@@ -108,7 +107,7 @@ object BackupExporter {
                 }
             }
             for (pdf in pdfs) {
-                val file = SafeFilePaths.childOf(pdfsDir, pdf.fileName)
+                val file = File(pdfsDir, pdf.fileName)
                 if (!file.exists()) continue
                 zip.putNextEntry(ZipEntry("pdfs/${pdf.fileName}"))
                 file.inputStream().use { it.copyTo(zip) }

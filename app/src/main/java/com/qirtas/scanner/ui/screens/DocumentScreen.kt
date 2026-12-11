@@ -363,13 +363,12 @@ fun DocumentScreen(
             scope.launch {
                 val id = docId.toLongOrNull() ?: return@launch
                 // Drop stale export files so the share below picks the fresh one.
-                val shareDir = File(context.cacheDir, "shared")
                 listOf("export_${id}.pdf", "export_${id}_stamped.pdf", "export_${id}_protected.pdf")
-                    .forEach { File(shareDir, it).delete() }
+                    .forEach { File(context.cacheDir, it).delete() }
                 val name = viewModel.exportPdfToDownloads(id, password.ifBlank { null }, stamp = stampSignature)
                 if (name == null) { status = context.getString(R.string.status_share_failed); return@launch }
                 val file = listOf("export_${id}_protected.pdf", "export_${id}_stamped.pdf", "export_${id}.pdf")
-                    .map { File(File(context.cacheDir, "shared"), it) }
+                    .map { File(context.cacheDir, it) }
                     .firstOrNull { it.exists() } ?: File(context.cacheDir, "export_${id}.pdf")
                 try {
                     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
