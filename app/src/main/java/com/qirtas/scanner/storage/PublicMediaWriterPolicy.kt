@@ -18,7 +18,7 @@ internal object PublicMediaWriterPolicy {
     fun resolve(relativePath: String): Destination? {
         val segments = relativePath.split('/').filter { it.isNotBlank() }
         if (segments.size != 2 || segments[1] != "Qirtas" ||
-            segments.any { it == "." || it == ".." || '\\\\' in it }
+            segments.any { it == "." || it == ".." || '\\' in it }
         ) return null
 
         val directoryType = when (segments[0]) {
