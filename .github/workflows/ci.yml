@@ -29,5 +29,5 @@ jobs:
           gradle-version: "8.7"
       - name: Validate OCR model assets
         run: bash scripts/download-models.sh
-      - name: Run JVM tests and compile debug APK
-        run: gradle testDebugUnitTest assembleDebug --console=plain -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=512m" -Dorg.gradle.workers.max=2
+      - name: Run JVM tests and compile debug APK plus Android tests
+        run: gradle testDebugUnitTest assembleDebug assembleDebugAndroidTest --console=plain -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=512m" -Dorg.gradle.workers.max=2
