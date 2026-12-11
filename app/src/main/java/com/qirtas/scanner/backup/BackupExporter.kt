@@ -54,7 +54,9 @@ object BackupExporter {
         val parent = outFile.absoluteFile.parentFile
             ?: throw IOException("backup output has no parent directory")
         if (!parent.exists() && !parent.mkdirs()) throw IOException("cannot create backup directory")
-        if (outFile.exists() && !outFile.delete()) throw IOException("cannot replace stale backup")
+        // Keep an existing good backup until the replacement archive is complete.
+        // POSIX rename replaces the destination atomically on Android/Linux; if
+        // finalization fails, the previous backup remains untouched.
         val staged = File(parent, "${outFile.name}.tmp-${System.nanoTime()}")
         try {
             ZipOutputStream(staged.outputStream().buffered()).use { zip ->
