@@ -91,6 +91,7 @@ import com.qirtas.scanner.SignatureStampManager
 import com.qirtas.scanner.data.PdfFile
 import com.qirtas.scanner.pdf.PdfAnnotations
 import com.qirtas.scanner.pdf.PdfPrint
+import com.qirtas.scanner.pdf.PdfThumbnailPrefetchPlan
 import com.qirtas.scanner.ui.PdfViewModel
 import com.qirtas.scanner.ui.bidiWrap
 import kotlinx.coroutines.Dispatchers
