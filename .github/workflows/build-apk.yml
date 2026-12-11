@@ -28,6 +28,9 @@ on:
 
 jobs:
   build:
+    # Manual release dispatch is allowed only from main; tag pushes use the
+    # explicit qirtas-v* release-intent namespace.
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
