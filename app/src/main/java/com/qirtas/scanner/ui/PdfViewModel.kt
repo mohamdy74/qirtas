@@ -945,7 +945,7 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
             .build()
         currentWorkId = request.id
         cancelRequested.set(false)
-        try {
+        return try {
             // No await on the enqueue result: the poll loop below treats a
             // not-yet-present WorkInfo as "keep waiting".
             wm.enqueue(request)
