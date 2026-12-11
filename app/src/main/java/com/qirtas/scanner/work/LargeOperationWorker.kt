@@ -90,9 +90,8 @@ class LargeOperationWorker(
                 if (!tempOutput.isFile || tempOutput.length() == 0L) {
                     throw java.io.IOException("compression produced no output")
                 }
-                if (output.exists() && !output.delete()) {
-                    throw java.io.IOException("cannot replace compression output")
-                }
+                // Preserve any previous valid output until the completed temp file
+                // can replace it atomically on the same filesystem.
                 if (!tempOutput.renameTo(output)) {
                     throw java.io.IOException("cannot finalize compression output")
                 }
