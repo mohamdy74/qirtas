@@ -3,6 +3,7 @@ package com.qirtas.scanner.backup
 import android.util.JsonWriter
 import com.qirtas.scanner.data.ScannerDao
 import java.io.File
+import java.io.IOException
 import java.io.OutputStreamWriter
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -30,89 +31,114 @@ object BackupExporter {
         val documents = dao.allDocuments()
         val pdfs = dao.allPdfFiles()
         val expenses = dao.allExpenses()
+        val pagesByDocument = documents.associate { it.id to dao.pagesOf(it.id) }
 
-        ZipOutputStream(outFile.outputStream().buffered()).use { zip ->
-            // F17: the manifest is STREAMED with JsonWriter straight
-            // into the zip — the old code built a full JSONObject, then
-            // a full String, then a full ByteArray (3 in-memory copies
-            // of the whole manifest, OCR text included) before writing.
-            zip.putNextEntry(ZipEntry("manifest.json"))
-            val writer = JsonWriter(OutputStreamWriter(zip, Charsets.UTF_8))
-            writer.beginObject()
-            writer.name("app").value("Qirtas")
-            writer.name("version").value(1)
-            writer.name("date").value(
-                java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US)
-                    .format(java.util.Date())
-            )
-            writer.name("documents").beginArray()
-            for (doc in documents) {
-                val tags = dao.tagsOf(doc.id).map { it.name }
-                val pages = dao.pagesOf(doc.id)
-                writer.beginObject()
-                writer.name("id").value(doc.id)
-                writer.name("title").value(doc.title)
-                writer.name("folderId").apply {
-                    if (doc.folderId == null) nullValue() else value(doc.folderId)
-                }
-                writer.name("tags").beginArray()
-                for (tag in tags) writer.value(tag)
-                writer.endArray()
-                writer.name("scanPreset").apply {
-                    if (doc.scanPreset == null) nullValue() else value(doc.scanPreset)
-                }
-                writer.name("exportDpi").value(doc.exportDpi.toLong())
-                writer.name("pages").beginArray()
+        // A backup is all-or-nothing. Never report a successful archive whose
+        // manifest points to image/PDF files that were silently skipped.
+        val missing = buildList {
+            for ((_, pages) in pagesByDocument) {
                 for (page in pages) {
-                    writer.beginObject()
-                    writer.name("order").value(page.orderIndex.toLong())
-                    writer.name("file").value("documents/${doc.id}/page${page.orderIndex}.jpg")
-                    writer.name("filter").value(page.filter)
-                    writer.name("ocrText").value(page.ocrText)
-                    writer.endObject()
-                }
-                writer.endArray()
-                writer.endObject()
-            }
-            writer.endArray()
-            writer.name("pdfs").beginArray()
-            for (pdf in pdfs) {
-                writer.beginObject()
-                writer.name("name").value(pdf.name)
-                writer.name("file").value("pdfs/${pdf.fileName}")
-                writer.name("pageCount").value(pdf.pageCount.toLong())
-                writer.endObject()
-            }
-            writer.endArray()
-            writer.name("expenses").beginArray()
-            for (e in expenses) {
-                writer.beginObject()
-                writer.name("store").value(e.storeName)
-                writer.name("amount").value(e.amount)
-                writer.name("currency").value(e.currency)
-                writer.name("date").value(e.date)
-                writer.endObject()
-            }
-            writer.endArray()
-            writer.endObject()
-            writer.flush()
-            zip.closeEntry()
-            for (doc in documents) {
-                for (page in dao.pagesOf(doc.id)) {
                     val file = File(docsDir, page.imagePath)
-                    if (!file.exists()) continue
-                    zip.putNextEntry(ZipEntry("documents/${doc.id}/page${page.orderIndex}.jpg"))
-                    file.inputStream().use { it.copyTo(zip) }
-                    zip.closeEntry()
+                    if (!file.isFile || file.length() == 0L) add(file.name)
                 }
             }
             for (pdf in pdfs) {
                 val file = File(pdfsDir, pdf.fileName)
-                if (!file.exists()) continue
-                zip.putNextEntry(ZipEntry("pdfs/${pdf.fileName}"))
-                file.inputStream().use { it.copyTo(zip) }
-                zip.closeEntry()
+                if (!file.isFile || file.length() == 0L) add(file.name)
             }
+        }
+        if (missing.isNotEmpty()) {
+            throw IOException("backup incomplete; missing files: ${missing.take(5).joinToString()}")
+        }
+
+        val parent = outFile.absoluteFile.parentFile
+            ?: throw IOException("backup output has no parent directory")
+        if (!parent.exists() && !parent.mkdirs()) throw IOException("cannot create backup directory")
+        if (outFile.exists() && !outFile.delete()) throw IOException("cannot replace stale backup")
+        val staged = File(parent, "${outFile.name}.tmp-${System.nanoTime()}")
+        try {
+            ZipOutputStream(staged.outputStream().buffered()).use { zip ->
+                // Stream the manifest directly into the archive.
+                zip.putNextEntry(ZipEntry("manifest.json"))
+                val writer = JsonWriter(OutputStreamWriter(zip, Charsets.UTF_8))
+                writer.beginObject()
+                writer.name("app").value("Qirtas")
+                writer.name("version").value(1)
+                writer.name("date").value(
+                    java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US)
+                        .format(java.util.Date())
+                )
+                writer.name("documents").beginArray()
+                for (doc in documents) {
+                    val tags = dao.tagsOf(doc.id).map { it.name }
+                    val pages = pagesByDocument[doc.id].orEmpty()
+                    writer.beginObject()
+                    writer.name("id").value(doc.id)
+                    writer.name("title").value(doc.title)
+                    writer.name("folderId").apply {
+                        if (doc.folderId == null) nullValue() else value(doc.folderId)
+                    }
+                    writer.name("tags").beginArray()
+                    for (tag in tags) writer.value(tag)
+                    writer.endArray()
+                    writer.name("scanPreset").apply {
+                        if (doc.scanPreset == null) nullValue() else value(doc.scanPreset)
+                    }
+                    writer.name("exportDpi").value(doc.exportDpi.toLong())
+                    writer.name("pages").beginArray()
+                    for (page in pages) {
+                        writer.beginObject()
+                        writer.name("order").value(page.orderIndex.toLong())
+                        writer.name("file").value("documents/${doc.id}/page${page.orderIndex}.jpg")
+                        writer.name("filter").value(page.filter)
+                        writer.name("ocrText").value(page.ocrText)
+                        writer.endObject()
+                    }
+                    writer.endArray()
+                    writer.endObject()
+                }
+                writer.endArray()
+                writer.name("pdfs").beginArray()
+                for (pdf in pdfs) {
+                    writer.beginObject()
+                    writer.name("name").value(pdf.name)
+                    writer.name("file").value("pdfs/${pdf.fileName}")
+                    writer.name("pageCount").value(pdf.pageCount.toLong())
+                    writer.endObject()
+                }
+                writer.endArray()
+                writer.name("expenses").beginArray()
+                for (expense in expenses) {
+                    writer.beginObject()
+                    writer.name("store").value(expense.storeName)
+                    writer.name("amount").value(expense.amount)
+                    writer.name("currency").value(expense.currency)
+                    writer.name("date").value(expense.date)
+                    writer.endObject()
+                }
+                writer.endArray()
+                writer.endObject()
+                writer.flush()
+                zip.closeEntry()
+
+                for (doc in documents) {
+                    for (page in pagesByDocument[doc.id].orEmpty()) {
+                        val file = File(docsDir, page.imagePath)
+                        zip.putNextEntry(ZipEntry("documents/${doc.id}/page${page.orderIndex}.jpg"))
+                        file.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                }
+                for (pdf in pdfs) {
+                    val file = File(pdfsDir, pdf.fileName)
+                    zip.putNextEntry(ZipEntry("pdfs/${pdf.fileName}"))
+                    file.inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+            }
+            if (!staged.renameTo(outFile)) throw IOException("cannot finalize backup archive")
+        } finally {
+            staged.delete()
         }
         return Result(documents.size, pdfs.size, expenses.size)
     }

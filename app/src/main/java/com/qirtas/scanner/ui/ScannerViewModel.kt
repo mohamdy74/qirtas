@@ -212,57 +212,113 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Creates a document from a freshly captured photo. Returns the new page id. */
+    private fun isDecodableImage(file: File): Boolean {
+        if (!file.isFile || file.length() == 0L) return false
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, options)
+        return options.outWidth > 0 && options.outHeight > 0
+    }
+
+    private fun copyUriToStagedImage(uri: Uri, stagedFile: File): Boolean {
+        return try {
+            val input = getApplication<Application>().contentResolver.openInputStream(uri)
+                ?: return false
+            input.use { source -> FileOutputStream(stagedFile).use { source.copyTo(it) } }
+            isDecodableImage(stagedFile)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            stagedFile.delete()
+            throw e
+        } catch (e: Exception) {
+            stagedFile.delete()
+            false
+        }
+    }
+
+    /** Creates a document from a captured photo only after the image is safely staged. */
     suspend fun addCapturedPhoto(photoFile: File, presetName: String = FilterPipeline.FilterPreset.AS_CAPTURED.name): Long =
         withContext(Dispatchers.IO) {
-            val docId = dao.insertDocument(
-                Document(title = "Scan ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date())}")
-            )
-            val pageFile = File(docsDir, "doc_${docId}_p0.jpg")
-            photoFile.copyTo(pageFile, overwrite = true)
-            val pageId = dao.insertPage(
-                Page(docId = docId, orderIndex = 0, imagePath = pageFile.name, filter = presetName)
-            )
-            refresh()
-            pageId
+            val staged = File(docsDir, "capture-${java.util.UUID.randomUUID()}.tmp")
+            var docId: Long? = null
+            var pageFile: File? = null
+            try {
+                photoFile.copyTo(staged, overwrite = true)
+                if (!isDecodableImage(staged)) throw IOException("captured image is invalid")
+                val date = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+                    .format(java.util.Date())
+                val insertedDocId = dao.insertDocument(Document(title = "Scan $date"))
+                docId = insertedDocId
+                val target = File(docsDir, "doc_${insertedDocId}_p0.jpg")
+                pageFile = target
+                if (!staged.renameTo(target)) {
+                    staged.copyTo(target, overwrite = true)
+                    staged.delete()
+                }
+                val pageId = dao.insertPage(
+                    Page(docId = insertedDocId, orderIndex = 0, imagePath = target.name, filter = presetName)
+                )
+                refresh()
+                pageId
+            } catch (e: Throwable) {
+                staged.delete()
+                pageFile?.delete()
+                docId?.let { id -> try { dao.deleteDocument(id) } catch (_: Exception) { } }
+                throw e
+            } finally {
+                staged.delete()
+            }
         }
 
     /**
-     * Creates ONE document from imported gallery images, one page per
-     * image, and returns the new page ids in order. Imported images go
-     * through the same Review flow (crop + filters) as captured photos —
-     * filters apply before OCR and PDF export, never after.
+     * Creates ONE document from valid gallery images. Files are staged
+     * before the Room document is inserted, so a failed picker/copy cannot
+     * leave an empty document or a truncated page in the library.
      */
     suspend fun importImageUris(uris: List<Uri>): List<Long> =
         withContext(Dispatchers.IO) {
             val app = getApplication<Application>()
-            val date = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
-                .format(java.util.Date())
-            val docId = dao.insertDocument(
-                Document(title = app.getString(R.string.imported_images_title, date))
-            )
-            val ids = mutableListOf<Long>()
-            uris.forEachIndexed { i, uri ->
-                val pageFile = File(docsDir, "doc_${docId}_p$i.jpg")
-                val copied = try {
-                    app.contentResolver.openInputStream(uri)?.use { input ->
-                        FileOutputStream(pageFile).use { input.copyTo(it) }
-                    } != null
-                } catch (e: Exception) {
-                    false
+            val stagedFiles = mutableListOf<File>()
+            try {
+                for (uri in uris) {
+                    val staged = File(docsDir, "import-${java.util.UUID.randomUUID()}.tmp")
+                    if (copyUriToStagedImage(uri, staged)) stagedFiles.add(staged)
+                    else staged.delete()
                 }
-                if (!copied) return@forEachIndexed
-                ids += dao.insertPage(
-                    Page(
-                        docId = docId,
-                        orderIndex = i,
-                        imagePath = pageFile.name,
-                        filter = FilterPipeline.FilterPreset.AS_CAPTURED.name
-                    )
+                if (stagedFiles.isEmpty()) return@withContext emptyList()
+
+                val date = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+                    .format(java.util.Date())
+                val docId = dao.insertDocument(
+                    Document(title = app.getString(R.string.imported_images_title, date))
                 )
+                val pageFiles = mutableListOf<File>()
+                val ids = mutableListOf<Long>()
+                try {
+                    stagedFiles.forEachIndexed { index, staged ->
+                        val target = File(docsDir, "doc_${docId}_p$index.jpg")
+                        pageFiles.add(target)
+                        if (!staged.renameTo(target)) {
+                            staged.copyTo(target, overwrite = true)
+                            staged.delete()
+                        }
+                        ids += dao.insertPage(
+                            Page(
+                                docId = docId,
+                                orderIndex = index,
+                                imagePath = target.name,
+                                filter = FilterPipeline.FilterPreset.AS_CAPTURED.name
+                            )
+                        )
+                    }
+                } catch (e: Throwable) {
+                    pageFiles.forEach { it.delete() }
+                    try { dao.deleteDocument(docId) } catch (_: Exception) { }
+                    throw e
+                }
+                refresh()
+                ids
+            } finally {
+                stagedFiles.forEach { it.delete() }
             }
-            refresh()
-            ids
         }
 
     /**
@@ -499,8 +555,12 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             if (pages.isEmpty()) return@withContext null
             val ocrTexts = pages.map { it.ocrText }
             val pageFiles = pages.map { pageFile(it) }
-            if (pageFiles.any { !it.exists() }) return@withContext null
-            val tmp = File(app.cacheDir, "export_${docId}.pdf")
+            if (pageFiles.any { !it.isFile || it.length() == 0L }) return@withContext null
+
+            val suffix = System.nanoTime()
+            val tmp = File(app.cacheDir, "export_${docId}_$suffix.pdf")
+            var stamped: File? = null
+            var finalFile: File? = null
             cancelRequested.set(false)
             try {
                 com.qirtas.scanner.pdf.PdfExporter.exportPdfFromFiles(
@@ -511,62 +571,102 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                     )
                     !cancelRequested.get()
                 }
+
+                val stampedFile = if (stamp) {
+                    val signature = SignatureStampManager.loadDefaultSignature(app)
+                    if (signature != null) {
+                        val out = File(app.cacheDir, "export_${docId}_${suffix}_stamped.pdf")
+                        try {
+                            com.qirtas.scanner.pdf.PdfAnnotations.stampAllPages(
+                                tmp, signature,
+                                SignatureStampManager.getPosition(app),
+                                SignatureStampManager.getWidthPt(app),
+                                out
+                            )
+                            out
+                        } finally {
+                            if (!signature.isRecycled) signature.recycle()
+                        }
+                    } else tmp
+                } else tmp
+                stamped = stampedFile
+
+                val finalOutput = if (password.isNullOrBlank()) stampedFile else {
+                    File(app.cacheDir, "export_${docId}_${suffix}_protected.pdf").also {
+                        com.qirtas.scanner.pdf.PdfSecurity.protectPdf(stampedFile, it, password)
+                    }
+                }
+                finalFile = finalOutput
+
+                val safeTitle = doc.title.replace(Regex("[\\/\\:*?\"<>|]"), "_").trim()
+                    .ifBlank { "Qirtas" }
+                val fileName = "$safeTitle.pdf"
+                if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+                    // Scoped public Downloads is unavailable before API 29.
+                    // Use app-specific external storage rather than invoking
+                    // MediaStore.Downloads/RELATIVE_PATH on an unsupported OS.
+                    val base = app.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)
+                        ?: File(app.filesDir, "Downloads")
+                    val dir = File(base, "Qirtas")
+                    if (!dir.exists() && !dir.mkdirs()) throw IOException("cannot create Downloads folder")
+                    val destination = File(dir, fileName)
+                    val staged = File(dir, "${fileName}.tmp-$suffix")
+                    try {
+                        FileOutputStream(staged).use { output ->
+                            finalOutput.inputStream().use { it.copyTo(output) }
+                            output.fd.sync()
+                        }
+                        if (destination.exists() && !destination.delete()) throw IOException("cannot replace export")
+                        if (!staged.renameTo(destination)) throw IOException("cannot finalize export")
+                    } finally {
+                        staged.delete()
+                    }
+                } else {
+                    val values = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/pdf")
+                        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/Qirtas")
+                        put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val resolver = app.contentResolver
+                    val uri = resolver.insert(android.net.Uri.parse("content://media/external/downloads"), values)
+                        ?: throw IOException("cannot create Downloads entry")
+                    try {
+                        val output = resolver.openOutputStream(uri)
+                            ?: throw IOException("cannot open Downloads output stream")
+                        output.use { out -> finalOutput.inputStream().use { it.copyTo(out) } }
+                        val published = resolver.update(
+                            uri,
+                            android.content.ContentValues().apply {
+                                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                            },
+                            null,
+                            null
+                        )
+                        if (published <= 0) throw IOException("cannot publish Downloads entry")
+                    } catch (e: Exception) {
+                        try { resolver.delete(uri, null, null) } catch (_: Exception) { }
+                        throw e
+                    }
+                }
+                fileName
             } catch (e: OperationCancelledException) {
-                tmp.delete()
                 _notice.value = app.getString(R.string.operation_cancelled)
-                return@withContext null
+                null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                _notice.value = app.getString(R.string.pdf_corrupt)
+                null
+            } catch (e: Exception) {
+                _notice.value = app.getString(R.string.pdf_corrupt)
+                null
             } finally {
                 _operation.value = null
+                tmp.delete()
+                stamped?.takeIf { it != tmp }?.delete()
+                finalFile?.takeIf { it != tmp && it != stamped }?.delete()
             }
-            val stamped = if (stamp) {
-                val signature = SignatureStampManager.loadDefaultSignature(getApplication())
-                if (signature != null) {
-                    try {
-                        val out = File(getApplication<Application>().cacheDir, "export_${docId}_stamped.pdf")
-                        com.qirtas.scanner.pdf.PdfAnnotations.stampAllPages(
-                            tmp, signature,
-                            SignatureStampManager.getPosition(getApplication()),
-                            SignatureStampManager.getWidthPt(getApplication()),
-                            out
-                        )
-                        out
-                    } catch (e: IOException) {
-                        // P0-5: a damaged working copy must fail with a
-                        // notice, not crash the export.
-                        _notice.value = app.getString(R.string.pdf_corrupt)
-                        return@withContext null
-                    } finally {
-                        // F20: the decoded signature is recycled here,
-                        // not only on the success path.
-                        signature.recycle()
-                    }
-                } else tmp
-            } else tmp
-            val finalFile = if (password.isNullOrBlank()) stamped
-            else try {
-                File(getApplication<Application>().cacheDir, "export_${docId}_protected.pdf").also {
-                    com.qirtas.scanner.pdf.PdfSecurity.protectPdf(stamped, it, password)
-                }
-            } catch (e: IOException) {
-                _notice.value = app.getString(R.string.pdf_corrupt)
-                return@withContext null
-            }
-            val fileName = "${doc.title.replace(Regex("[^A-Za-z0-9_\\- ]"), "_")}.pdf"
-            val values = android.content.ContentValues().apply {
-                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/pdf")
-                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/Qirtas")
-            }
-            val resolver = getApplication<Application>().contentResolver
-            val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: return@withContext null
-            resolver.openOutputStream(uri)?.use { out ->
-                finalFile.inputStream().use { it.copyTo(out) }
-            }
-            // F20: no bitmap list exists any more — every page bitmap
-            // was decoded and recycled inside exportPdfFromFiles, on
-            // all paths including failure/cancel. Nothing left to recycle.
-            fileName
         }
 
     /** Local backup (v1): one zip with manifest + page images + PDFs + expenses.
@@ -574,13 +674,20 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
      * own "backup" folder by default, or a user-chosen folder (SAF). */
     suspend fun exportBackup(pdfsDir: File): String? = withContext(Dispatchers.IO) {
         val app = getApplication<Application>()
-        val tmp = File(app.cacheDir, "qirtas-backup.zip")
-        val result = com.qirtas.scanner.backup.BackupExporter.exportBackup(dao, docsDir, pdfsDir, tmp)
-        val fileName = "qirtas-backup-${java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())}.zip"
-        val written = writeBackupToDestination(app, tmp, fileName)
-        tmp.delete()
-        if (!written) return@withContext null
-        "$fileName (${result.documents} docs, ${result.pdfs} PDFs, ${result.expenses} expenses)"
+        val tmp = File(app.cacheDir, "qirtas-backup-${System.nanoTime()}.zip")
+        try {
+            val result = com.qirtas.scanner.backup.BackupExporter.exportBackup(dao, docsDir, pdfsDir, tmp)
+            val fileName = "qirtas-backup-${java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())}.zip"
+            val written = writeBackupToDestination(app, tmp, fileName)
+            if (!written) return@withContext null
+            "$fileName (${result.documents} docs, ${result.pdfs} PDFs, ${result.expenses} expenses)"
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } finally {
+            tmp.delete()
+        }
     }
 
     /** Writes the finished zip to the chosen destination. True on success. */
@@ -591,14 +698,24 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             val treeUri = prefs.getTreeUri(app)
             if (treeUri != null) {
                 try {
+                    val parentUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                        treeUri,
+                        android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+                    )
                     val docUri = android.provider.DocumentsContract.createDocument(
-                        app.contentResolver, treeUri, "application/zip", fileName
+                        app.contentResolver, parentUri, "application/zip", fileName
                     )
                     if (docUri != null) {
-                        val copied = app.contentResolver.openOutputStream(docUri)?.use { out ->
-                            tmp.inputStream().use { it.copyTo(out) }
-                        } != null
-                        if (copied) return true
+                        try {
+                            val output = app.contentResolver.openOutputStream(docUri)
+                                ?: throw IOException("cannot open custom backup destination")
+                            output.use { out -> tmp.inputStream().use { it.copyTo(out) } }
+                            return true
+                        } catch (e: Exception) {
+                            try { android.provider.DocumentsContract.deleteDocument(app.contentResolver, docUri) }
+                            catch (_: Exception) { }
+                            throw e
+                        }
                     }
                 } catch (e: Exception) {
                     android.util.Log.w("Backup", "Custom backup folder failed, falling back to app folder", e)
