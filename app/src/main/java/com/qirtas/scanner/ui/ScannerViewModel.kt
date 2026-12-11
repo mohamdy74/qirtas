@@ -756,7 +756,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                 output.fd.sync()
             }
             if (staged.length() == 0L) throw IOException("backup archive is empty")
-            if (dest.exists() && !dest.delete()) throw IOException("cannot replace previous backup")
+            // Keep the previous backup until the staged replacement is complete.
             if (!staged.renameTo(dest)) throw IOException("cannot finalize backup")
             true
         } catch (e: Exception) {
