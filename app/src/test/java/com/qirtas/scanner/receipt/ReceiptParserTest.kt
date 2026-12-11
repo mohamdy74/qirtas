@@ -37,6 +37,18 @@ class ReceiptParserTest {
         assertEquals("EGP", r.currency)
     }
 
+
+    @Test
+    fun `grand total wins over subtotal and tax`() {
+        val parsed = ReceiptParser.parse("""
+            SHOP
+            SUBTOTAL 100.00 EGP
+            TAX 14.00 EGP
+            TOTAL 114.00 EGP
+        """.trimIndent())
+        assertEquals(114.0, parsed.amount!!, 0.001)
+    }
+
     @Test
     fun `no total line falls back to largest number`() {
         val text = """

@@ -75,7 +75,8 @@ object ReceiptParser {
         //    after removing dates and unformatted phone/ID-like numbers.
         for (line in lines) {
             val lower = normalizeDigits(line).lowercase()
-            if (TOTAL_KEYWORDS.any { lower.contains(it) }) {
+            val isSubtotal = lower.contains("subtotal") || lower.contains("sub-total") || lower.contains("sub total")
+            if (!isSubtotal && TOTAL_KEYWORDS.any { lower.contains(it) }) {
                 moneyCandidates(line).lastOrNull()?.let { return it }
             }
         }
