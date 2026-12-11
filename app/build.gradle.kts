@@ -158,6 +158,10 @@ dependencies {
     // UI observes. No network constraint — everything is local.
     implementation("androidx.work:work-runtime-ktx:2.9.0")
 
-    // Unit tests (pure JVM logic: auto-C, white-balance gains, classifier, moiré guard).
+    // Unit tests (pure JVM logic).
     testImplementation("junit:junit:4.13.2")
+
+    // Instrumented Android PDF renderer stress tests.
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

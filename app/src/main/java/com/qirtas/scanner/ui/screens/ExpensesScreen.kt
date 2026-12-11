@@ -51,13 +51,20 @@ fun ExpensesScreen(
             style = MaterialTheme.typography.titleLarge
         )
         if (expenses.isNotEmpty()) {
-            val total = expenses.sumOf { it.amount }
-            val currency = expenses.firstOrNull()?.currency ?: "EGP"
-            Text(
-                text = stringResource(R.string.expenses_total, total, currency),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
+            // Never add unlike currencies into one misleading total.
+            expenses.groupBy { it.currency.ifBlank { "EGP" } }
+                .toSortedMap()
+                .forEach { (currency, currencyExpenses) ->
+                    Text(
+                        text = stringResource(
+                            R.string.expenses_total,
+                            currencyExpenses.sumOf { it.amount },
+                            currency
+                        ),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
         }
         if (expenses.isEmpty()) {
             Text(stringResource(R.string.expenses_empty))

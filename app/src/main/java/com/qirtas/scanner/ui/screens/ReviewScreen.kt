@@ -144,6 +144,7 @@ fun ReviewScreen(
     var barcodes by remember { mutableStateOf<List<BarcodeDetector.Code>>(emptyList()) }
     var barcodeStatus by remember { mutableStateOf("") }
     var rotateStatus by remember { mutableStateOf("") }
+    var saveError by remember { mutableStateOf<String?>(null) }
     // Audit F7: the running refilter / rewarp jobs, so a new slider tick
     // or corner drag cancels the previous full-res run instead of
     // stacking concurrent pipelines.
@@ -768,6 +769,9 @@ fun ReviewScreen(
                 Text(stringResource(R.string.clean_binary))
             }
         }
+        if (saveError != null) {
+            Text(saveError!!, color = Color.Red)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 if (isPdfMode) {
@@ -787,9 +791,10 @@ fun ReviewScreen(
                                 // the detail screen drains this list on
                                 // return, so no edit is ever lost.
                                 pdfViewModel.postPdfEditResult(pdfId, pdfPage, file.absolutePath)
+                                saveError = null
                                 onPdfDone?.invoke(pdfId, pdfPage, file.absolutePath) ?: onDone()
                             } else {
-                                onDone()
+                                saveError = context.getString(R.string.status_save_failed)
                             }
                         }
                     }
@@ -798,7 +803,8 @@ fun ReviewScreen(
                 scope.launch(Dispatchers.IO) {
                     val id = pageId.toLongOrNull() ?: return@launch
                     val page = viewModel.pageById(id) ?: return@launch
-                    val outBmp = filtered ?: run {
+                    val displayedFiltered = filtered
+                    val outBmp = displayedFiltered ?: run {
                         val src = original
                         val c = corners
                         if (src != null && c != null) {
@@ -808,21 +814,26 @@ fun ReviewScreen(
                             applied
                         } else null
                     }
-                    if (outBmp != null) {
-                        viewModel.saveProcessedBitmap(page, outBmp, preset.name)
+                    val saved = outBmp != null && viewModel.saveProcessedBitmap(page, outBmp, preset.name)
+                    if (displayedFiltered == null && outBmp != null && outBmp !== original && !outBmp.isRecycled) {
+                        outBmp.recycle()
                     }
                     withContext(Dispatchers.Main) {
-                        // The saved file is now the warped + filtered
-                        // image, so the hoisted corners / preset belong
-                        // to the pre-save image — drop them, or a later
-                        // re-edit of this page would re-warp the new
-                        // file with stale coordinates.
-                        viewModel.reviewPageId = null
-                        viewModel.reviewCorners = null
-                        viewModel.reviewScanPreset = ScanPreset.DOCUMENT
-                        viewModel.reviewPreset = ScanPreset.DOCUMENT.filter
-                        viewModel.reviewControls = FilterPipeline.FilterControls()
-                        onDone()
+                        if (saved) {
+                            // The saved file is now the warped + filtered
+                            // image, so the hoisted corners / preset belong
+                            // to the pre-save image — drop them only after
+                            // the atomic file + Room update both succeed.
+                            viewModel.reviewPageId = null
+                            viewModel.reviewCorners = null
+                            viewModel.reviewScanPreset = ScanPreset.DOCUMENT
+                            viewModel.reviewPreset = ScanPreset.DOCUMENT.filter
+                            viewModel.reviewControls = FilterPipeline.FilterControls()
+                            saveError = null
+                            onDone()
+                        } else {
+                            saveError = context.getString(R.string.status_save_failed)
+                        }
                     }
                 }
             }) { Text(stringResource(R.string.review_done)) }

@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 
 /**
  * Watermark-free PDF export, all on-device.
@@ -76,11 +77,24 @@ object PdfExporter {
         dpi: Int = 150,
         onProgress: com.qirtas.scanner.pdf.ProgressListener? = null
     ) {
+        require(pageFiles.isNotEmpty()) { "cannot export an empty document" }
+        val parent = outFile.absoluteFile.parentFile
+            ?: throw IOException("PDF output has no parent directory")
+        if (!parent.exists() && !parent.mkdirs()) {
+            throw IOException("cannot create PDF output directory")
+        }
+        // This is a working file, not the user's final destination. Remove
+        // any stale result before rendering so a failed export cannot be
+        // mistaken for a successful export from an earlier attempt.
+        if (outFile.exists() && !outFile.delete()) {
+            throw IOException("cannot remove stale PDF output")
+        }
+        val tempFile = File(parent, "${outFile.name}.tmp-${System.nanoTime()}")
         val document = PdfDocument()
         try {
             pageFiles.forEachIndexed { index, file ->
                 val bitmap = decodeBounded(file)
-                    ?: return@forEachIndexed
+                    ?: throw IOException("cannot decode page ${index + 1}: ${file.name}")
                 try {
                     val wPt = (bitmap.width * 72f / dpi).coerceIn(72f, 2000f).toInt()
                     val hPt = (bitmap.height * 72f / dpi).coerceIn(72f, 2000f).toInt()
@@ -98,9 +112,16 @@ object PdfExporter {
                     throw OperationCancelledException()
                 }
             }
-            FileOutputStream(outFile).use { document.writeTo(it) }
+            FileOutputStream(tempFile).use { stream ->
+                document.writeTo(stream)
+                stream.fd.sync()
+            }
+            if (!tempFile.renameTo(outFile)) {
+                throw IOException("cannot finalize PDF output")
+            }
         } finally {
             document.close()
+            tempFile.delete()
         }
     }
 

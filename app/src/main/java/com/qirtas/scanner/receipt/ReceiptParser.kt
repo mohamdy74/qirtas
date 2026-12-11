@@ -29,7 +29,10 @@ object ReceiptParser {
         "الإجمالي", "الاجمالي", "المجموع", "المبلغ", "الإجمالي المستحق"
     )
 
-    private val NUMBER = Regex("""\d{1,3}(?:[,\s]\d{3})*(?:[.,]\d{1,2})|\d+[.,]\d{1,2}|\d+""")
+    private val DIGIT = "[0-9٠-٩۰-۹]"
+    private val NUMBER = Regex(
+        """$DIGIT{1,3}(?:[,.٬\s]$DIGIT{3})*(?:[.,٫]$DIGIT{1,2})|$DIGIT+[.,٫]$DIGIT{1,2}|$DIGIT+"""
+    )
     private val DATE_DMY = Regex("""(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})""")
     private val DATE_YMD = Regex("""(\d{4})-(\d{1,2})-(\d{1,2})""")
     private val CURRENCIES = listOf(
@@ -55,50 +58,111 @@ object ReceiptParser {
         )
     }
 
+    private fun moneyCandidates(line: String): List<Double> {
+        // Dates and long unformatted identifiers must never compete with prices.
+        val normalized = normalizeDigits(line)
+        val withoutDates = DATE_YMD.replace(DATE_DMY.replace(normalized, " "), " ")
+        return NUMBER.findAll(withoutDates).mapNotNull { match ->
+            val raw = match.value
+            val digitCount = raw.count { it in '0'..'9' }
+            val hasGroupingOrDecimal = raw.any { it == ',' || it == '.' || it == '٬' || it == '٫' }
+            if (digitCount >= 8 && !hasGroupingOrDecimal) null else parseNumber(raw)
+        }.toList()
+    }
+
     private fun findAmount(lines: List<String>): Double? {
-        // 1. A line with a total keyword: take its LAST number (the total,
-        //    not a quantity or unit price earlier on the line).
+        // 1. A line with a total keyword: take its last valid money candidate,
+        //    after removing dates and unformatted phone/ID-like numbers.
         for (line in lines) {
-            val lower = line.lowercase()
-            if (TOTAL_KEYWORDS.any { lower.contains(it) }) {
-                val numbers = NUMBER.findAll(line).map { it.value }.toList()
-                parseNumber(numbers.lastOrNull())?.let { return it }
+            val lower = normalizeDigits(line).lowercase()
+            val isSubtotal = lower.contains("subtotal") || lower.contains("sub-total") || lower.contains("sub total")
+            if (!isSubtotal && TOTAL_KEYWORDS.any { lower.contains(it) }) {
+                moneyCandidates(line).lastOrNull()?.let { return it }
             }
         }
-        // 2. Otherwise the largest money-like number (with decimals wins).
+        // 2. Otherwise use the largest valid money-like number, never a date or phone.
         var best: Double? = null
         for (line in lines) {
-            for (m in NUMBER.findAll(line)) {
-                val v = parseNumber(m.value) ?: continue
-                if (v <= 0) continue
-                if (best == null || v > best) best = v
+            for (value in moneyCandidates(line)) {
+                if (value <= 0) continue
+                if (best == null || value > best) best = value
             }
         }
         return best
     }
 
-    /** "1,250.50" / "1250,50" / "1250" → 1250.5. Returns null when not a number. */
+    /**
+     * Supports Egyptian/Western and Arabic-Indic digits, comma/dot decimal
+     * separators, and grouped thousands: 1,250; 1,250.50; 1.250,50;
+     * 1250,50; ١٬٢٥٠٫٥٠.
+     */
     fun parseNumber(raw: String?): Double? {
         if (raw == null) return null
-        val cleaned = raw.replace(" ", "").replace(",", ".")
-        // "1.250.50" (thousands dots + decimal) — keep only the last dot.
-        val parts = cleaned.split(".")
-        val normalized = if (parts.size > 2) {
-            parts.dropLast(1).joinToString("") + "." + parts.last()
-        } else cleaned
+        val cleaned = normalizeDigits(raw)
+            .replace(" ", "")
+            .replace("\u00A0", "")
+            .replace("٬", "")
+            .replace("٫", ".")
+        val comma = cleaned.lastIndexOf(',')
+        val dot = cleaned.lastIndexOf('.')
+        val normalized = when {
+            comma >= 0 && dot >= 0 -> {
+                val decimal = if (comma > dot) ',' else '.'
+                val grouping = if (decimal == ',') '.' else ','
+                cleaned.replace(grouping.toString(), "").replace(decimal, '.')
+            }
+            comma >= 0 -> {
+                if (Regex("""^[0-9]{1,3}(?:,[0-9]{3})+$""").matches(cleaned)) {
+                    cleaned.replace(",", "")
+                } else cleaned.replace(',', '.')
+            }
+            dot >= 0 -> {
+                if (Regex("""^[0-9]{1,3}(?:\.[0-9]{3})+$""").matches(cleaned)) {
+                    cleaned.replace(".", "")
+                } else {
+                    val parts = cleaned.split('.')
+                    if (parts.size > 2) parts.dropLast(1).joinToString("") + "." + parts.last()
+                    else cleaned
+                }
+            }
+            else -> cleaned
+        }
         return normalized.toDoubleOrNull()?.takeIf { it.isFinite() }
+    }
+
+    private fun normalizeDigits(value: String): String = buildString(value.length) {
+        for (char in value) {
+            when (char) {
+                in '٠'..'٩' -> append(('0'.code + (char.code - '٠'.code)).toChar())
+                in '۰'..'۹' -> append(('0'.code + (char.code - '۰'.code)).toChar())
+                else -> append(char)
+            }
+        }
+    }
+
+    private fun validDate(year: Int, month: Int, day: Int): String? {
+        if (year !in 1..9999 || month !in 1..12) return null
+        val leapYear = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        val daysInMonth = when (month) {
+            2 -> if (leapYear) 29 else 28
+            4, 6, 9, 11 -> 30
+            else -> 31
+        }
+        if (day !in 1..daysInMonth) return null
+        return "%04d-%02d-%02d".format(java.util.Locale.US, year, month, day)
     }
 
     private fun findDate(lines: List<String>): String? {
         for (line in lines) {
-            DATE_YMD.find(line)?.let { m ->
+            val normalizedLine = normalizeDigits(line)
+            DATE_YMD.find(normalizedLine)?.let { m ->
                 val (y, mo, d) = m.destructured
-                return "%04d-%02d-%02d".format(y.toInt(), mo.toInt(), d.toInt())
+                validDate(y.toInt(), mo.toInt(), d.toInt())?.let { return it }
             }
-            DATE_DMY.find(line)?.let { m ->
+            DATE_DMY.find(normalizedLine)?.let { m ->
                 val (d, mo, y) = m.destructured
                 val year = y.toInt().let { if (it < 100) 2000 + it else it }
-                return "%04d-%02d-%02d".format(year, mo.toInt(), d.toInt())
+                validDate(year, mo.toInt(), d.toInt())?.let { return it }
             }
         }
         return null
