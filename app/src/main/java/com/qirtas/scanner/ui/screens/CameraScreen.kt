@@ -1,11 +1,14 @@
 package com.qirtas.scanner.ui.screens
 
 import android.Manifest
+import android.graphics.Bitmap
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import android.os.SystemClock
+import android.util.Size
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -59,6 +62,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.qirtas.scanner.CameraSettings
 import com.qirtas.scanner.R
+import com.qirtas.scanner.scan.AutoCaptureStability
 import com.qirtas.scanner.scan.DocumentProcessor
 import com.qirtas.scanner.scan.FrameUtils
 import com.qirtas.scanner.ui.PdfViewModel
@@ -69,6 +73,7 @@ import kotlinx.coroutines.withContext
 import org.opencv.core.Point
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Camera screen: CameraX preview + capture.
@@ -163,14 +168,11 @@ fun CameraScreen(
     // killing the app when a system picker is missing/broken.
     val safeLaunch = { l: () -> Unit -> context.safeLaunch(l) { status = it } }
 
-    // Auto-capture (v1, optional, OFF by default): when enabled, an
-    // ImageAnalysis stream watches for a full document quad that is
-    // large enough and stable across frames, then captures once.
+    // Auto-capture is optional and disabled by default. Keep its cross-thread
+    // trigger atomic; Compose state is only read/written on the main thread.
     val autoCaptureEnabled = CameraSettings.isAutoCapture(context)
     var autoCaptured by remember { mutableStateOf(false) }
-    var stableFrames by remember { mutableStateOf(0) }
-    var lastCorners by remember { mutableStateOf<Array<Point>?>(null) }
-    var lastAnalyzedAt by remember { mutableStateOf(0L) }
+    val autoCaptureTriggered = remember(autoCaptureEnabled) { AtomicBoolean(false) }
 
     fun takePhoto() {
         val photoFile = File(context.cacheDir, "capture_${System.currentTimeMillis()}.jpg")
@@ -193,67 +195,63 @@ fun CameraScreen(
                 }
 
                 override fun onError(exception: ImageCaptureException) {
-                    // Keep the camera open; the user can retry.
                     android.util.Log.e("CameraScreen", "capture failed", exception)
+                    autoCaptureTriggered.set(false)
+                    autoCaptured = false
                 }
             }
         )
     }
 
-    fun quadArea(corners: Array<Point>): Double {
-        // Shoelace on the ordered quad (TL/TR/BR/BL).
-        var sum = 0.0
-        for (i in corners.indices) {
-            val a = corners[i]
-            val b = corners[(i + 1) % corners.size]
-            sum += a.x * b.y - b.x * a.y
-        }
-        return kotlin.math.abs(sum) / 2.0
+    // Do not allocate an analyzer thread or use case when auto-capture is off.
+    // A 640x480 analysis target caps frame conversion/edge-detection cost on
+    // high-resolution sensors; KEEP_ONLY_LATEST prevents a stale frame queue.
+    val analysisExecutor = remember(autoCaptureEnabled) {
+        if (autoCaptureEnabled) Executors.newSingleThreadExecutor() else null
     }
-
-    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
-    val analysis = remember {
-        ImageAnalysis.Builder()
-            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            .build().also { useCase ->
-                useCase.setAnalyzer(analysisExecutor) { proxy ->
-                    try {
-                        if (autoCaptureEnabled && !autoCaptured) {
-                            val now = System.currentTimeMillis()
-                            if (now - lastAnalyzedAt >= 300) {
+    val analysis = remember(autoCaptureEnabled) {
+        if (!autoCaptureEnabled) {
+            null
+        } else {
+            val stability = AutoCaptureStability()
+            var lastAnalyzedAt = 0L
+            ImageAnalysis.Builder()
+                .setTargetResolution(Size(640, 480))
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+                .also { useCase ->
+                    useCase.setAnalyzer(checkNotNull(analysisExecutor)) { proxy ->
+                        var frame: Bitmap? = null
+                        try {
+                            val now = SystemClock.elapsedRealtime()
+                            if (!autoCaptureTriggered.get() && now - lastAnalyzedAt >= 300L) {
                                 lastAnalyzedAt = now
-                                val bmp = FrameUtils.imageProxyToBitmap(proxy)
-                                val corners = bmp?.let { DocumentProcessor.detectCorners(it) }
-                                if (corners != null && bmp != null &&
-                                    quadArea(corners) / (bmp.width * bmp.height) > 0.25
-                                ) {
-                                    val prev = lastCorners
-                                    val stable = prev != null && corners.zip(prev).all { (a, b) ->
-                                        kotlin.math.hypot(a.x - b.x, a.y - b.y) < 20.0
-                                    }
-                                    val nextStable = if (stable) stableFrames + 1 else 0
+                                frame = FrameUtils.imageProxyToBitmap(proxy)
+                                val corners = frame?.let { DocumentProcessor.detectCorners(it) }
+                                val shouldCapture = stability.observe(
+                                    corners?.map { it.x to it.y },
+                                    frame?.width ?: 0,
+                                    frame?.height ?: 0
+                                )
+                                if (shouldCapture) {
                                     ContextCompat.getMainExecutor(context).execute {
-                                        stableFrames = nextStable
-                                        lastCorners = corners
-                                        if (nextStable >= 4 && !autoCaptured) {
+                                        if (autoCaptureTriggered.compareAndSet(false, true)) {
                                             autoCaptured = true
                                             takePhoto()
                                         }
                                     }
-                                } else {
-                                    ContextCompat.getMainExecutor(context).execute {
-                                        stableFrames = 0
-                                        lastCorners = corners
-                                    }
                                 }
-                                bmp?.recycle()
                             }
+                        } catch (e: Exception) {
+                            stability.reset()
+                            android.util.Log.w("CameraScreen", "Auto-capture frame analysis failed", e)
+                        } finally {
+                            frame?.recycle()
+                            proxy.close()
                         }
-                    } finally {
-                        proxy.close()
                     }
                 }
-            }
+        }
     }
     fun onImagesPicked(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -322,13 +320,14 @@ fun CameraScreen(
                                 }
                                 cameraProvider.unbindAll()
                                 com.qirtas.scanner.diagnostics.Crumbs.mark("camera.bind.start")
-                                if (autoCaptureEnabled) {
+                                val analysisUseCase = analysis
+                                if (analysisUseCase != null) {
                                     cameraProvider.bindToLifecycle(
                                         lifecycleOwner,
                                         CameraSelector.DEFAULT_BACK_CAMERA,
                                         preview,
                                         imageCapture,
-                                        analysis
+                                        analysisUseCase
                                     )
                                 } else {
                                     cameraProvider.bindToLifecycle(
@@ -339,7 +338,7 @@ fun CameraScreen(
                                     )
                                 }
                                 com.qirtas.scanner.diagnostics.Crumbs.mark("camera.bind.ok")
-                            } catch (t: Throwable) {
+                            } catch (t: Exception) {
                                 // CameraX init/bind failed on this device
                                 // (no camera, vendor quirk, camera in use):
                                 // show an error, never kill the app. Catches
@@ -360,10 +359,10 @@ fun CameraScreen(
                     cameraProviderFuture.addListener({
                         try {
                             cameraProviderFuture.get().unbindAll()
-                        } catch (_: Throwable) {
+                        } catch (_: Exception) {
                         }
                     }, ContextCompat.getMainExecutor(context))
-                    analysisExecutor.shutdown()
+                    analysisExecutor?.shutdownNow()
                 },
                 modifier = Modifier.fillMaxSize()
             )
