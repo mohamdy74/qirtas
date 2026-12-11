@@ -1,8 +1,10 @@
 package com.qirtas.scanner.ui.screens
 
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.provider.MediaStore
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -47,7 +49,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.qirtas.scanner.R
-import com.qirtas.scanner.storage.MediaStoreCompat
 import com.qirtas.scanner.SignatureStampManager
 import com.qirtas.scanner.data.Page
 import com.qirtas.scanner.data.Tag
@@ -237,22 +238,23 @@ fun DocumentScreen(
                         val bmp = viewModel.loadBitmap(viewModel.pageFile(p), maxSide = 3000)
                             ?: return@forEachIndexed
                         try {
-                            val saved = MediaStoreCompat.save(
-                                context, "${title}_p${i + 1}.jpg", "image/jpeg", "Pictures/Qirtas"
-                            ) { out ->
-                                if (!bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)) {
-                                    throw java.io.IOException("JPEG compression failed")
-                                }
+                            val values = ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, "${title}_p${i + 1}.jpg")
+                                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                                put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Qirtas")
                             }
-                            if (!saved) throw java.io.IOException("Unable to save exported image")
+                            val uri = context.contentResolver.insert(
+                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
+                            ) ?: return@forEachIndexed
+                            context.contentResolver.openOutputStream(uri)?.use {
+                                bmp.compress(Bitmap.CompressFormat.JPEG, 92, it)
+                            }
                         } finally {
                             bmp.recycle()
                         }
                     }
-                    withContext(Dispatchers.Main) { status = context.getString(R.string.status_jpg_saved, MediaStoreCompat.displayLocation(context, "Pictures/Qirtas", "${title}_p1.jpg")) }
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
+                    withContext(Dispatchers.Main) { status = context.getString(R.string.status_jpg_saved) }
+                    } catch (e: Throwable) {
                         withContext(Dispatchers.Main) { status = "JPG export failed" }
                     }
                 }
@@ -262,14 +264,24 @@ fun DocumentScreen(
             Button(onClick = {
                 scope.launch(Dispatchers.IO) {
                     val text = pages.joinToString("\n\n--- page break ---\n\n") { it.ocrText }
-                    val saved = MediaStoreCompat.save(
-                        context, "$title.txt", "text/plain", "Download/Qirtas"
-                    ) { out -> out.write(text.toByteArray()) }
-                    withContext(Dispatchers.Main) { status = if (saved) context.getString(R.string.status_txt_saved, MediaStoreCompat.displayLocation(context, "Download/Qirtas", "$title.txt")) else context.getString(R.string.status_txt_failed) }
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, "$title.txt")
+                        put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Qirtas")
+                    }
+                    val uri = context.contentResolver.insert(
+                        MediaStore.Files.getContentUri("external"), values
+                    )
+                    uri?.let {
+                        context.contentResolver.openOutputStream(it)?.use { out ->
+                            out.write(text.toByteArray())
+                        }
+                    }
+                    withContext(Dispatchers.Main) { status = context.getString(R.string.status_txt_saved) }
                 }
             }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.export_txt), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             Button(onClick = {
-                scope.launch(Dispatchers.IO) {
+                scope.launch {
                     val id = docId.toLongOrNull() ?: return@launch
                     val n = viewModel.runOcrAll(id)
                     status = viewModel.consumeNotice()
@@ -289,26 +301,27 @@ fun DocumentScreen(
                         return@launch
                     }
                     val fileName = "${title.ifBlank { "document" }}.docx"
-                    val tmp = File(context.cacheDir, "export.docx")
-                    val saved = try {
-                        DocxExporter.exportDocx(texts, tmp)
-                        MediaStoreCompat.save(
-                            context,
-                            fileName,
-                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                            "Download/Qirtas"
-                        ) { out -> tmp.inputStream().use { it.copyTo(out) } }
-                    } finally {
-                        tmp.delete()
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Qirtas")
                     }
-                    if (!saved) {
+                    val uri = context.contentResolver.insert(
+                        MediaStore.Files.getContentUri("external"), values
+                    )
+                    if (uri == null) {
                         withContext(Dispatchers.Main) {
                             status = context.getString(R.string.status_docx_failed)
                         }
                         return@launch
                     }
+                    val tmp = File(context.cacheDir, "export.docx")
+                    DocxExporter.exportDocx(texts, tmp)
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        tmp.inputStream().use { it.copyTo(out) }
+                    }
                     withContext(Dispatchers.Main) {
-                        status = context.getString(R.string.status_docx_saved, fileName, MediaStoreCompat.displayLocation(context, "Download/Qirtas", fileName))
+                        status = context.getString(R.string.status_docx_saved, fileName)
                     }
                 }
             }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.export_docx), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }

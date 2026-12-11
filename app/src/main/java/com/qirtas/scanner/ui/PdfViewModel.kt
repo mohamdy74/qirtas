@@ -2,12 +2,14 @@ package com.qirtas.scanner.ui
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,7 +17,6 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.qirtas.scanner.R
-import com.qirtas.scanner.storage.MediaStoreCompat
 import com.qirtas.scanner.data.DatabaseProvider
 import com.qirtas.scanner.data.PdfFile
 import com.qirtas.scanner.pdf.Bookmark
@@ -631,9 +632,18 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         displayName: String,
         mime: String,
         write: (OutputStream) -> Unit
-    ): Boolean = MediaStoreCompat.save(
-        getApplication<Application>(), displayName, mime, "Pictures/Qirtas", write
-    )
+    ): Boolean {
+        val resolver = getApplication<Application>().contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Qirtas")
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return false
+        resolver.openOutputStream(uri)?.use { out -> write(out) }
+        return true
+    }
 
     /**
      * Pulls every embedded image out of the PDF into Downloads/Qirtas.

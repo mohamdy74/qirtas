@@ -129,7 +129,7 @@
     <string name="ocr_no_text">لم يتم العثور على نص في هذه الصفحة.</string>
     <string name="ocr_failed">فشلت قراءة النص.</string>
     <string name="ocr_save_txt">حفظ كنص TXT</string>
-    <string name="ocr_saved_txt">تم حفظ النص في %1$s</string>
+    <string name="ocr_saved_txt">تم حفظ النص في Downloads/Qirtas</string>
     <string name="ocr_copy">نسخ</string>
     <string name="ocr_copied">تم النسخ</string>
     <string name="ocr_close">إغلاق</string>
@@ -137,13 +137,13 @@
     <string name="share_pdf_button">مشاركة PDF</string>
     <string name="pdf_password_label">كلمة مرور PDF (اختياري)</string>
     <string name="run_ocr_button">تشغيل OCR (إنجليزي+عربي)</string>
-    <string name="status_pdf_saved">تم حفظ PDF: %1$s</string>
+    <string name="status_pdf_saved">تم حفظ PDF في Downloads/Qirtas/%1$s</string>
     <string name="status_pdf_failed">فشل تصدير PDF</string>
     <string name="status_save_failed">فشل الحفظ</string>
     <string name="pdf_corrupt">هذا الملف تالف ولا يمكن فتحه.</string>
     <string name="pdf_password_protected">هذا الملف محمي بكلمة سر ولا يمكن فتحه هنا.</string>
-    <string name="status_jpg_saved">تم حفظ صور JPG في %1$s</string>
-    <string name="status_txt_saved">تم حفظ TXT في %1$s</string>
+    <string name="status_jpg_saved">تم حفظ الصور JPG في Downloads/Qirtas</string>
+    <string name="status_txt_saved">تم حفظ TXT في Downloads/Qirtas</string>
     <string name="status_share_failed">فشلت المشاركة</string>
     <string name="status_ocr_done">تمت قراءة النص (%1$d حرفًا)</string>
     <string name="status_ocr_unavailable">قراءة النص غير متاحة — النماذج غير مثبّتة بعد</string>
@@ -204,8 +204,7 @@
     <string name="target_2mb">أقل من 2 م.ب</string>
     <string name="status_compressed_saved_size">تم الحفظ %1$s (%2$.1f م.ب)</string>
     <string name="export_docx">تصدير Word</string>
-    <string name="status_docx_saved">تم حفظ %1$s في %2$s</string>
-    <string name="status_txt_failed">تعذر حفظ ملف النص.</string>
+    <string name="status_docx_saved">تم حفظ %1$s</string>
     <string name="status_docx_failed">فشل تصدير Word</string>
     <string name="status_no_ocr_for_docx">لا يوجد نص — شغّل OCR أولاً</string>
     <string name="add_to_expenses">إضافة للمصروفات</string>
