@@ -771,6 +771,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                         android.util.Log.e("ScannerViewModel", "Could not restore page file after failed document deletion: ${source.name}", e)
                     }
                 }
+                if (e is CancellationException) throw e
                 android.util.Log.e("ScannerViewModel", "Document deletion failed: $docId", e)
                 _notice.value = getApplication<Application>().getString(R.string.status_delete_failed)
             }
