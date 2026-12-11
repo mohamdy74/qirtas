@@ -1499,7 +1499,9 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
                     val bmp = PdfTools.renderPage(file, i, dpi) ?: continue
                     try {
                         if (saveImageToPictures("${record.name}-p${i + 1}.jpg", "image/jpeg") { out ->
-                                bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                                if (!bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)) {
+                                    throw IOException("JPEG encoder failed")
+                                }
                             }) count++
                     } finally {
                         bmp.recycle()

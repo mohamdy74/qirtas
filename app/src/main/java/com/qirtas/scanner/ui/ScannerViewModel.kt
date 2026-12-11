@@ -496,11 +496,15 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     OcrEnginePref.Mode.AUTO -> try {
                         paddle().recognize(bitmap)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         // PaddleOCR unavailable (models missing?) — try Tesseract.
                         tesseractMutex.withLock { tesseract().recognize(bitmap) }
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: OutOfMemoryError) {
                 com.qirtas.scanner.diagnostics.Crumbs.mark("ocr.oom mode=$mode")
                 null
@@ -520,6 +524,13 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         val bmp = loadBitmap(pageFile(page), maxSide = 1024) ?: return@withContext 0
         val degrees = try {
             tesseractMutex.withLock { tesseract().detectOrientationDegrees(bmp) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            bmp.recycle()
+            throw e
+        } catch (e: OutOfMemoryError) {
+            bmp.recycle()
+            com.qirtas.scanner.diagnostics.Crumbs.mark("ocr.orientation.oom")
+            return@withContext 0
         } catch (e: Exception) {
             0
         }
@@ -527,16 +538,22 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             bmp.recycle()
             return@withContext 0
         }
-        val matrix = android.graphics.Matrix()
-        matrix.postRotate(degrees.toFloat())
-        val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+        val matrix = android.graphics.Matrix().apply { postRotate(degrees.toFloat()) }
+        val rotated = try {
+            Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+        } catch (e: OutOfMemoryError) {
+            bmp.recycle()
+            com.qirtas.scanner.diagnostics.Crumbs.mark("ocr.orientation.rotate.oom")
+            return@withContext 0
+        }
         bmp.recycle()
         // P0-3: atomic replace — a crash mid-write must not destroy the
         // only copy of this scanned page.
-        val written = withContext(Dispatchers.IO) {
-            writeJpegAtomically(rotated, pageFile(page))
+        val written = try {
+            withContext(Dispatchers.IO) { writeJpegAtomically(rotated, pageFile(page)) }
+        } finally {
+            if (!rotated.isRecycled) rotated.recycle()
         }
-        rotated.recycle()
         if (!written) return@withContext 0
         degrees
     }
