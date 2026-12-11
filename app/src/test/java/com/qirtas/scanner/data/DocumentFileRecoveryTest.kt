@@ -64,6 +64,7 @@ class DocumentFileRecoveryTest {
             directory.deleteRecursively()
         }
     }
+
     @Test
     fun recoveryWaitsForCapturePromotionAndRoomCommit() = runBlocking {
         val directory = Files.createTempDirectory("qirtas-active-capture").toFile()
