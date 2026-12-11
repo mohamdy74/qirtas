@@ -175,7 +175,8 @@ fun CameraScreen(
     val autoCaptureTriggered = remember(autoCaptureEnabled) { AtomicBoolean(false) }
 
     fun takePhoto() {
-        val photoFile = File(context.cacheDir, "capture_${System.currentTimeMillis()}.jpg")
+        status = ""
+        val photoFile = File(context.cacheDir, "capture_${System.nanoTime()}.jpg")
         val output = ImageCapture.OutputFileOptions.Builder(photoFile).build()
         imageCapture.takePicture(
             output,
@@ -183,21 +184,41 @@ fun CameraScreen(
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     scope.launch {
-                        val pageId = withContext(Dispatchers.IO) {
-                            try {
-                                viewModel.addCapturedPhoto(photoFile)
-                            } finally {
-                                photoFile.delete()
+                        val pageId = try {
+                            withContext(Dispatchers.IO) {
+                                try {
+                                    viewModel.addCapturedPhoto(photoFile)
+                                } finally {
+                                    photoFile.delete()
+                                }
                             }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: OutOfMemoryError) {
+                            com.qirtas.scanner.diagnostics.Crumbs.mark("camera.capture.persist.oom")
+                            null
+                        } catch (e: Exception) {
+                            android.util.Log.e("CameraScreen", "capture persistence failed", e)
+                            null
+                        } finally {
+                            photoFile.delete()
                         }
-                        onCaptured(pageId)
+                        if (pageId != null) {
+                            onCaptured(pageId)
+                        } else {
+                            autoCaptureTriggered.set(false)
+                            autoCaptured = false
+                            status = context.getString(R.string.status_save_failed)
+                        }
                     }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
+                    photoFile.delete()
                     android.util.Log.e("CameraScreen", "capture failed", exception)
                     autoCaptureTriggered.set(false)
                     autoCaptured = false
+                    status = context.getString(R.string.status_save_failed)
                 }
             }
         )
