@@ -100,10 +100,14 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
      * restored when its Room row survived, otherwise it is purged.
      */
     private suspend fun recoverDocumentFiles() {
-        val referenced = dao.allPageImagePaths().toSet()
-        val result = DocumentFileRecovery.recover(docsDir, referenced)
-        if (result.failures > 0) {
-            android.util.Log.w("ScannerViewModel", "Document file recovery had ${result.failures} failures")
+        DocumentFileRecovery.withFileMutation {
+            // Read Room only after acquiring the same lock held through promotion
+            // and transaction by capture/import/delete operations.
+            val referenced = dao.allPageImagePaths().toSet()
+            val result = DocumentFileRecovery.recover(docsDir, referenced)
+            if (result.failures > 0) {
+                android.util.Log.w("ScannerViewModel", "Document file recovery had ${result.failures} failures")
+            }
         }
     }
 
@@ -240,28 +244,30 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
     /** Creates a document from a freshly captured photo. Returns the new page id. */
     suspend fun addCapturedPhoto(photoFile: File, presetName: String = FilterPipeline.FilterPreset.AS_CAPTURED.name): Long =
         withContext(Dispatchers.IO) {
-            val batch = StagedFileBatch(docsDir)
-            try {
-                val target = batch.stage("page_${UUID.randomUUID()}.jpg") { staged ->
-                    photoFile.inputStream().use { input ->
-                        staged.outputStream().use { output -> input.copyTo(output) }
+            DocumentFileRecovery.withFileMutation {
+                val batch = StagedFileBatch(docsDir)
+                try {
+                    val target = batch.stage("page_${UUID.randomUUID()}.jpg") { staged ->
+                        photoFile.inputStream().use { input ->
+                            staged.outputStream().use { output -> input.copyTo(output) }
+                        }
                     }
+                    batch.promote()
+                    val pageId = database.withTransaction {
+                        val docId = dao.insertDocument(
+                            Document(title = "Scan ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date())}")
+                        )
+                        dao.insertPage(
+                            Page(docId = docId, orderIndex = 0, imagePath = target.name, filter = presetName)
+                        )
+                    }
+                    batch.commit()
+                    refresh()
+                    pageId
+                } catch (e: Exception) {
+                    batch.rollback()
+                    throw e
                 }
-                batch.promote()
-                val pageId = database.withTransaction {
-                    val docId = dao.insertDocument(
-                        Document(title = "Scan ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date())}")
-                    )
-                    dao.insertPage(
-                        Page(docId = docId, orderIndex = 0, imagePath = target.name, filter = presetName)
-                    )
-                }
-                batch.commit()
-                refresh()
-                pageId
-            } catch (e: Exception) {
-                batch.rollback()
-                throw e
             }
         }
 
@@ -275,45 +281,47 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) {
             if (uris.isEmpty()) return@withContext emptyList()
             val app = getApplication<Application>()
-            val batch = StagedFileBatch(docsDir)
-            try {
-                val targets = uris.map { uri ->
-                    batch.stage("page_${UUID.randomUUID()}.jpg") { staged ->
-                        val input = app.contentResolver.openInputStream(uri)
-                            ?: throw IOException("Unable to open selected image")
-                        input.use { source ->
-                            staged.outputStream().use { output -> source.copyTo(output) }
+            DocumentFileRecovery.withFileMutation {
+                val batch = StagedFileBatch(docsDir)
+                try {
+                    val targets = uris.map { uri ->
+                        batch.stage("page_${UUID.randomUUID()}.jpg") { staged ->
+                            val input = app.contentResolver.openInputStream(uri)
+                                ?: throw IOException("Unable to open selected image")
+                            input.use { source ->
+                                staged.outputStream().use { output -> source.copyTo(output) }
+                            }
                         }
                     }
-                }
-                batch.promote()
-                val date = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
-                    .format(java.util.Date())
-                val ids = database.withTransaction {
-                    val docId = dao.insertDocument(
-                        Document(title = app.getString(R.string.imported_images_title, date))
-                    )
-                    targets.mapIndexed { index, target ->
-                        dao.insertPage(
-                            Page(
-                                docId = docId,
-                                orderIndex = index,
-                                imagePath = target.name,
-                                filter = FilterPipeline.FilterPreset.AS_CAPTURED.name
-                            )
+                    batch.promote()
+                    val date = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+                        .format(java.util.Date())
+                    val ids = database.withTransaction {
+                        val docId = dao.insertDocument(
+                            Document(title = app.getString(R.string.imported_images_title, date))
                         )
+                        targets.mapIndexed { index, target ->
+                            dao.insertPage(
+                                Page(
+                                    docId = docId,
+                                    orderIndex = index,
+                                    imagePath = target.name,
+                                    filter = FilterPipeline.FilterPreset.AS_CAPTURED.name
+                                )
+                            )
+                        }
                     }
+                    batch.commit()
+                    refresh()
+                    ids
+                } catch (e: CancellationException) {
+                    batch.rollback()
+                    throw e
+                } catch (e: Exception) {
+                    batch.rollback()
+                    _notice.value = app.getString(R.string.status_import_failed) + " (${e.message ?: e.javaClass.simpleName})"
+                    emptyList()
                 }
-                batch.commit()
-                refresh()
-                ids
-            } catch (e: CancellationException) {
-                batch.rollback()
-                throw e
-            } catch (e: Exception) {
-                batch.rollback()
-                _notice.value = app.getString(R.string.status_import_failed) + " (${e.message ?: e.javaClass.simpleName})"
-                emptyList()
             }
         }
 
@@ -764,36 +772,38 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteDocument(docId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
-            val quarantined = mutableListOf<Pair<File, File>>()
-            try {
-                // Move page files out of the live namespace first. If the
-                // database transaction fails, every moved file is restored.
-                dao.pagesOf(docId).forEach { page ->
-                    val source = pageFile(page)
-                    if (source.exists()) {
-                        val tombstone = File(docsDir, ".${source.name}.deleting")
-                        if (!source.renameTo(tombstone)) {
-                            throw IOException("Unable to stage page file for deletion: ${source.name}")
+            DocumentFileRecovery.withFileMutation {
+                val quarantined = mutableListOf<Pair<File, File>>()
+                try {
+                    // Move page files out of the live namespace first. If the
+                    // database transaction fails, every moved file is restored.
+                    dao.pagesOf(docId).forEach { page ->
+                        val source = pageFile(page)
+                        if (source.exists()) {
+                            val tombstone = File(docsDir, ".${source.name}.deleting")
+                            if (!source.renameTo(tombstone)) {
+                                throw IOException("Unable to stage page file for deletion: ${source.name}")
+                            }
+                            quarantined += source to tombstone
                         }
-                        quarantined += source to tombstone
                     }
-                }
-                database.withTransaction { dao.deleteDocument(docId) }
-                quarantined.forEach { (_, tombstone) ->
-                    if (!tombstone.delete() && tombstone.exists()) {
-                        android.util.Log.w("ScannerViewModel", "Could not remove deleted page file: ${tombstone.name}")
+                    database.withTransaction { dao.deleteDocument(docId) }
+                    quarantined.forEach { (_, tombstone) ->
+                        if (!tombstone.delete() && tombstone.exists()) {
+                            android.util.Log.w("ScannerViewModel", "Could not remove deleted page file: ${tombstone.name}")
+                        }
                     }
-                }
-                refresh()
-            } catch (e: Exception) {
-                quarantined.asReversed().forEach { (source, tombstone) ->
-                    if (tombstone.exists() && !tombstone.renameTo(source)) {
-                        android.util.Log.e("ScannerViewModel", "Could not restore page file after failed document deletion: ${source.name}", e)
+                    refresh()
+                } catch (e: Exception) {
+                    quarantined.asReversed().forEach { (source, tombstone) ->
+                        if (tombstone.exists() && !tombstone.renameTo(source)) {
+                            android.util.Log.e("ScannerViewModel", "Could not restore page file after failed document deletion: ${source.name}", e)
+                        }
                     }
+                    if (e is CancellationException) throw e
+                    android.util.Log.e("ScannerViewModel", "Document delete failed for id=$docId", e)
+                    _notice.value = getApplication<Application>().getString(R.string.status_delete_failed)
                 }
-                if (e is CancellationException) throw e
-                android.util.Log.e("ScannerViewModel", "Document deletion failed: $docId", e)
-                _notice.value = getApplication<Application>().getString(R.string.status_delete_failed)
             }
         }
     }

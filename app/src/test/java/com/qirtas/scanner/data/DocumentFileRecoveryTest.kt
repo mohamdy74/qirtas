@@ -6,6 +6,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 class DocumentFileRecoveryTest {
     @Test
@@ -58,4 +64,42 @@ class DocumentFileRecoveryTest {
             directory.deleteRecursively()
         }
     }
+    @Test
+    fun recoveryWaitsForCapturePromotionAndRoomCommit() = runBlocking {
+        val directory = Files.createTempDirectory("qirtas-active-capture").toFile()
+        val pageName = "page_active.jpg"
+        val referenced = mutableSetOf<String>()
+        val promoted = CompletableDeferred<Unit>()
+        val allowRoomCommit = CompletableDeferred<Unit>()
+        try {
+            val capture = launch(Dispatchers.IO) {
+                DocumentFileRecovery.withFileMutation {
+                    File(directory, pageName).writeText("captured image")
+                    promoted.complete(Unit)
+                    allowRoomCommit.await()
+                    referenced += pageName
+                }
+            }
+            promoted.await()
+
+            val recovery = async(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                DocumentFileRecovery.withFileMutation {
+                    DocumentFileRecovery.recover(directory, referenced)
+                }
+            }
+            // UNDIDSPATCHED runs recovery until it suspends on the capture lock.
+            assertFalse(recovery.isCompleted)
+            allowRoomCommit.complete(Unit)
+            capture.join()
+            val result = recovery.await()
+
+            assertEquals(0, result.deleted)
+            assertTrue(File(directory, pageName).exists())
+            assertTrue(pageName in referenced)
+        } finally {
+            allowRoomCommit.complete(Unit)
+            directory.deleteRecursively()
+        }
+    }
+
 }
