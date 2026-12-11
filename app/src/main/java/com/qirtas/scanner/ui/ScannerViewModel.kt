@@ -608,11 +608,12 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             val built = buildPdfExportFile(docId, password, stamp) ?: return@withContext null
             val (file, _) = built
             val app = getApplication<Application>()
+            val shareDir = File(app.cacheDir, "shared").apply { mkdirs() }
             val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
-            app.cacheDir.listFiles { candidate ->
+            shareDir.listFiles { candidate ->
                 candidate.name.startsWith("qirtas-share-") && candidate.lastModified() < cutoff
             }?.forEach { it.delete() }
-            val shareFile = File(app.cacheDir, "qirtas-share-${docId}-${System.nanoTime()}.pdf")
+            val shareFile = File(shareDir, "qirtas-share-${docId}-${System.nanoTime()}.pdf")
             try {
                 if (!file.renameTo(shareFile)) file.copyTo(shareFile, overwrite = true)
                 if (!shareFile.isFile || shareFile.length() == 0L) throw IOException("share PDF is empty")

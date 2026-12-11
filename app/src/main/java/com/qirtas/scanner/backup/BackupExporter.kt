@@ -2,6 +2,7 @@ package com.qirtas.scanner.backup
 
 import android.util.JsonWriter
 import com.qirtas.scanner.data.ScannerDao
+import com.qirtas.scanner.security.SafeFilePaths
 import java.io.File
 import java.io.IOException
 import java.io.OutputStreamWriter
@@ -38,12 +39,12 @@ object BackupExporter {
         val missing = buildList {
             for ((_, pages) in pagesByDocument) {
                 for (page in pages) {
-                    val file = File(docsDir, page.imagePath)
+                    val file = SafeFilePaths.childOf(docsDir, page.imagePath)
                     if (!file.isFile || file.length() == 0L) add(file.name)
                 }
             }
             for (pdf in pdfs) {
-                val file = File(pdfsDir, pdf.fileName)
+                val file = SafeFilePaths.childOf(pdfsDir, pdf.fileName)
                 if (!file.isFile || file.length() == 0L) add(file.name)
             }
         }
@@ -125,14 +126,14 @@ object BackupExporter {
 
                 for (doc in documents) {
                     for (page in pagesByDocument[doc.id].orEmpty()) {
-                        val file = File(docsDir, page.imagePath)
+                        val file = SafeFilePaths.childOf(docsDir, page.imagePath)
                         zip.putNextEntry(ZipEntry("documents/${doc.id}/page${page.orderIndex}.jpg"))
                         file.inputStream().use { it.copyTo(zip) }
                         zip.closeEntry()
                     }
                 }
                 for (pdf in pdfs) {
-                    val file = File(pdfsDir, pdf.fileName)
+                    val file = SafeFilePaths.childOf(pdfsDir, pdf.fileName)
                     zip.putNextEntry(ZipEntry("pdfs/${pdf.fileName}"))
                     file.inputStream().use { it.copyTo(zip) }
                     zip.closeEntry()
