@@ -26,12 +26,12 @@ object PdfTools {
     /** Page count of a PDF file, or -1 when it cannot be opened. */
     fun pageCount(file: File): Int {
         return try {
-            // Read-only, short-lived: the default (main-memory) load is
-            // fine here — no output document is built, no streams are
-            // accumulated. (F5: temp-file backing applies to the
-            // document-building paths below, not to this probe.)
-            PDDocument.load(file).use { it.numberOfPages }
+            // Use temp-file backing here too: even a page-count probe must
+            // not pull a large PDF's streams into the app heap.
+            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { it.numberOfPages }
         } catch (e: Exception) {
+            -1
+        } catch (e: OutOfMemoryError) {
             -1
         }
     }
@@ -181,45 +181,56 @@ object PdfTools {
         // reading it. No caller passes output == file today; fail loudly
         // instead of silently destroying the user's PDF.
         require(file != output) { "compress: input and output must differ" }
-        val tmpDir = tmpDir ?: output.parentFile ?: return
-        // F19: clean up orphans from an earlier crashed compress.
-        tmpDir.listFiles { f -> f.name.startsWith("compress-tmp-") || f.name.startsWith("compress-target-") }
-            ?.forEach { it.delete() }
-        val tmp = File(tmpDir, "compress-tmp-${System.currentTimeMillis()}.pdf")
+        val baseDir = tmpDir ?: output.parentFile
+            ?: throw java.io.IOException("compress has no temporary directory")
+        if (!baseDir.exists() && !baseDir.mkdirs()) {
+            throw java.io.IOException("cannot create compression temporary directory")
+        }
+        val workDir = File(baseDir, "compress-${java.util.UUID.randomUUID()}")
+        check(workDir.mkdirs()) { "cannot create isolated compression workspace" }
+        val tmp = File(workDir, "output.pdf")
         val pageFiles = mutableListOf<File>()
         try {
             PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 val renderer = PDFRenderer(doc)
                 PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { out ->
+                    require(doc.numberOfPages > 0) { "cannot compress an empty PDF" }
                     for (i in 0 until doc.numberOfPages) {
                         val cap = maxEmbeddedDpi(doc, i)
                         val effDpi = if (cap != null) minOf(dpi, cap) else dpi
                         val bmp = renderer.renderImageWithDPI(i, effDpi)
-                        val pageFile = if (isMostlyBlackAndWhite(bmp)) {
-                            File(tmpDir, "compress-tmp-$i.png").also { f ->
-                                f.outputStream().use {
-                                    bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+                        try {
+                            val pageFile = if (isMostlyBlackAndWhite(bmp)) {
+                                File(workDir, "compress-tmp-$i.png").also { f ->
+                                    f.outputStream().use {
+                                        if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, it)) {
+                                            throw java.io.IOException("cannot encode compressed page ${i + 1}")
+                                        }
+                                    }
+                                }
+                            } else {
+                                File(workDir, "compress-tmp-$i.jpg").also { f ->
+                                    f.outputStream().use {
+                                        if (!bmp.compress(Bitmap.CompressFormat.JPEG, quality, it)) {
+                                            throw java.io.IOException("cannot encode compressed page ${i + 1}")
+                                        }
+                                    }
                                 }
                             }
-                        } else {
-                            File(tmpDir, "compress-tmp-$i.jpg").also { f ->
-                                f.outputStream().use {
-                                    bmp.compress(Bitmap.CompressFormat.JPEG, quality, it)
-                                }
+                            val wPt = bmp.width * 72f / effDpi
+                            val hPt = bmp.height * 72f / effDpi
+                            pageFiles.add(pageFile)
+                            val page = PDPage(PDRectangle(wPt, hPt))
+                            out.addPage(page)
+                            val image = PDImageXObject.createFromFileByContent(pageFile, out)
+                            PDPageContentStream(out, page).use { cs ->
+                                cs.drawImage(image, 0f, 0f, wPt, hPt)
                             }
-                        }
-                        val wPt = bmp.width * 72f / effDpi
-                        val hPt = bmp.height * 72f / effDpi
-                        bmp.recycle()
-                        pageFiles.add(pageFile)
-                        val page = PDPage(PDRectangle(wPt, hPt))
-                        out.addPage(page)
-                        val image = PDImageXObject.createFromFileByContent(pageFile, out)
-                        PDPageContentStream(out, page).use { cs ->
-                            cs.drawImage(image, 0f, 0f, wPt, hPt)
-                        }
-                        if (onProgress?.invoke(i + 1, doc.numberOfPages) == false) {
-                            throw OperationCancelledException()
+                            if (onProgress?.invoke(i + 1, doc.numberOfPages) == false) {
+                                throw OperationCancelledException()
+                            }
+                        } finally {
+                            bmp.recycle()
                         }
                     }
                     out.save(tmp)
@@ -235,6 +246,7 @@ object PdfTools {
         } finally {
             pageFiles.forEach { it.delete() }
             tmp.delete()
+            workDir.deleteRecursively()
         }
     }
 
@@ -260,13 +272,20 @@ object PdfTools {
     ): Long {
         // P0-3 (latent): same self-copy hazard as compress().
         require(file != output) { "compressToTargetSize: input and output must differ" }
-        val tmpDir = tmpDir ?: output.parentFile ?: return file.length()
+        require(targetBytes > 0L) { "target size must be positive" }
+        val baseDir = tmpDir ?: output.parentFile
+            ?: throw java.io.IOException("compressToTargetSize has no temporary directory")
+        if (!baseDir.exists() && !baseDir.mkdirs()) {
+            throw java.io.IOException("cannot create compression temporary directory")
+        }
         // Already under the target: the original IS the answer (study
         // rec 7) — do not run the ladder at all.
         if (file.length() <= targetBytes) {
             file.copyTo(output, overwrite = true)
             return file.length()
         }
+        val workDir = File(baseDir, "compress-target-${java.util.UUID.randomUUID()}")
+        check(workDir.mkdirs()) { "cannot create target-compression workspace" }
         val ladder = listOf(
             200f to 92, 150f to 92, 150f to 85,
             120f to 85, 100f to 80, 100f to 70, 72f to 65
@@ -280,7 +299,7 @@ object PdfTools {
         // The loop below still walks down from the start rung, so a
         // wrong estimate costs quality, never correctness.
         val pageCount = pageCount(file)
-        val estPerPage = estimatePageBytes(file, tmpDir)
+        val estPerPage = estimatePageBytes(file, workDir)
         val startIndex = if (estPerPage != null && pageCount > 0) {
             val totalEst = estPerPage.toDouble() * pageCount
             val firstFit = ladder.indexOfFirst { (dpi, q) ->
@@ -288,12 +307,12 @@ object PdfTools {
             }
             if (firstFit >= 0) firstFit else ladder.size - 1
         } else 0
-        val best = File(tmpDir, "compress-target-${System.currentTimeMillis()}.pdf")
+        val best = File(workDir, "best.pdf")
         var bestSize = Long.MAX_VALUE
         try {
             for ((dpi, quality) in ladder.drop(startIndex)) {
-                val attempt = File(tmpDir, "compress-target-attempt.pdf")
-                compress(file, attempt, dpi, quality, onProgress, tmpDir)
+                val attempt = File(workDir, "attempt.pdf")
+                compress(file, attempt, dpi, quality, onProgress, workDir)
                 val size = attempt.length()
                 if (size < bestSize) {
                     best.delete()
@@ -310,19 +329,18 @@ object PdfTools {
             best.copyTo(output, overwrite = true)
             return bestSize
         } finally {
-            best.delete()
+            workDir.deleteRecursively()
         }
     }
 
     /**
      * F15 helper: compressed size of page 0 at 150 DPI / quality 92,
      * as a sample for the target-size ladder. Null when page 0 cannot
-     * be rendered. The sample file is deleted by the caller (it lives
-     * in the same tmp dir the ladder cleans up).
+     * be rendered. The temporary sample is deleted before returning.
      */
     private fun estimatePageBytes(file: File, tmpDir: File): Long? {
         return try {
-            PDDocument.load(file).use { doc ->
+            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 if (doc.numberOfPages == 0) return null
                 val renderer = PDFRenderer(doc)
                 val cap = maxEmbeddedDpi(doc, 0)
@@ -345,6 +363,8 @@ object PdfTools {
                 }
             }
         } catch (e: Exception) {
+            null
+        } catch (e: OutOfMemoryError) {
             null
         }
     }

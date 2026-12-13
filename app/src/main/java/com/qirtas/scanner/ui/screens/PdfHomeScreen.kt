@@ -3,7 +3,6 @@ package com.qirtas.scanner.ui.screens
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -460,22 +459,20 @@ fun PdfHomeScreen(
                         }) { Text(stringResource(R.string.ocr_copy)) }
                         TextButton(onClick = {
                             scope.launch(Dispatchers.IO) {
-                                val values = ContentValues().apply {
-                                    put(MediaStore.MediaColumns.DISPLAY_NAME, "Qirtas-ocr.txt")
-                                    put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-                                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Qirtas")
-                                }
-                                val uri = context.contentResolver.insert(
-                                    MediaStore.Files.getContentUri("external"), values
-                                )
-                                uri?.let {
-                                    context.contentResolver.openOutputStream(it)?.use { out ->
-                                        out.write(state.text.toByteArray())
-                                    }
-                                }
+                                val ok = com.qirtas.scanner.storage.PublicMediaWriter.write(
+                                    context,
+                                    "Qirtas-ocr.txt",
+                                    "text/plain",
+                                    "Download/Qirtas",
+                                    MediaStore.Files.getContentUri("external")
+                                ) { out -> out.write(state.text.toByteArray()) }
                                 withContext(Dispatchers.Main) {
-                                    status = context.getString(R.string.ocr_saved_txt)
-                                    ocrState = OcrUiState.Idle
+                                    if (ok) {
+                                        status = context.getString(R.string.ocr_saved_txt)
+                                        ocrState = OcrUiState.Idle
+                                    } else {
+                                        status = context.getString(R.string.status_save_failed)
+                                    }
                                 }
                             }
                         }) { Text(stringResource(R.string.ocr_save_txt)) }

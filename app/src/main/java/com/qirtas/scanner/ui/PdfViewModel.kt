@@ -2,7 +2,6 @@ package com.qirtas.scanner.ui
 
 import android.app.Application
 import android.content.ComponentCallbacks2
-import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
@@ -19,6 +18,7 @@ import androidx.work.WorkManager
 import com.qirtas.scanner.R
 import com.qirtas.scanner.data.DatabaseProvider
 import com.qirtas.scanner.data.PdfFile
+import com.qirtas.scanner.security.SafeFilePaths
 import com.qirtas.scanner.pdf.Bookmark
 import com.qirtas.scanner.pdf.LongOperation
 import com.qirtas.scanner.pdf.MemoryGuard
@@ -394,7 +394,7 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
-    fun pdfFile(record: PdfFile): File = File(pdfsDir, record.fileName)
+    fun pdfFile(record: PdfFile): File = SafeFilePaths.childOf(pdfsDir, record.fileName)
 
     fun fileNameFor(base: String, suffix: String): String {
         val clean = base.replace(Regex("[^A-Za-z0-9_\\- .]"), "_")
@@ -623,27 +623,23 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Extract images (v1 batch 4) ----
 
     /**
-     * P2-a: the one MediaStore image-write path (Pictures/Qirtas).
-     * Inserts the row, streams [write] into it, returns true when the
-     * row was created (same counting as the two blocks it replaces —
-     * both counted on a non-null Uri even if the stream failed to open).
+     * The one public image-write path (Pictures/Qirtas), via
+     * PublicMediaWriter: pending-row publish on API 29+, app-specific
+     * external storage below, and a false result when zero bytes were
+     * written (callers count only real successes).
      */
     private fun saveImageToPictures(
         displayName: String,
         mime: String,
         write: (OutputStream) -> Unit
-    ): Boolean {
-        val resolver = getApplication<Application>().contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-            put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Qirtas")
-        }
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return false
-        resolver.openOutputStream(uri)?.use { out -> write(out) }
-        return true
-    }
+    ): Boolean = com.qirtas.scanner.storage.PublicMediaWriter.write(
+        getApplication<Application>(),
+        displayName,
+        mime,
+        "Pictures/Qirtas",
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        write
+    )
 
     /**
      * Pulls every embedded image out of the PDF into Downloads/Qirtas.
@@ -836,6 +832,12 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         rotations: Map<Int, Int>,
         deleted: Set<Int>
     ): PdfFile? = withContext(Dispatchers.IO) {
+        // QF-002: deleting every page is a user state, not a crash — refuse
+        // with a notice before PdfTools' require() can throw through guardPdf.
+        if (order.isNotEmpty() && order.all { it in deleted }) {
+            _notice.value = getApplication<Application>().getString(R.string.pdf_delete_all_pages)
+            return@withContext null
+        }
         guardPdf(null) {
             val dest = uniqueFile(fileNameFor(record.name, "edited"))
             PdfTools.edit(pdfFile(record), order, rotations, deleted, dest)
@@ -866,6 +868,10 @@ class PdfViewModel(app: Application) : AndroidViewModel(app) {
         deleted: Set<Int>,
         edited: Map<Int, File>
     ): PdfFile? = withContext(Dispatchers.IO) {
+        if (order.isNotEmpty() && order.all { it in deleted }) {
+            _notice.value = getApplication<Application>().getString(R.string.pdf_delete_all_pages)
+            return@withContext null
+        }
         guardPdf(null) {
             val dest = uniqueFile(fileNameFor(record.name, "edited"))
             PDDocument.load(pdfFile(record), MemoryUsageSetting.setupTempFileOnly()).use { doc ->

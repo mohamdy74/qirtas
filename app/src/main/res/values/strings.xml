@@ -40,7 +40,13 @@
     <!-- Phase 1: PDF toolkit -->
     <string name="import_images">Images → PDF</string>
     <string name="search_pdfs">Search PDFs…</string>
+    <string name="search_clear">Clear search</string>
     <string name="empty_pdfs">No PDFs yet — import one, or turn images into a PDF.</string>
+    <string name="files_no_search_results">No PDFs match this search. Try a different name.</string>
+    <plurals name="files_selected_count">
+        <item quantity="one">%1$d file selected</item>
+        <item quantity="other">%1$d files selected</item>
+    </plurals>
     <string name="share">Share</string>
     <string name="print">Print</string>
     <string name="export_images">Export images</string>
@@ -139,9 +145,13 @@
     <string name="run_ocr_button">Run OCR (EN+AR)</string>
     <string name="status_pdf_saved">PDF saved to Downloads/Qirtas/%1$s</string>
     <string name="status_pdf_failed">PDF export failed</string>
+    <string name="pdf_delete_all_pages">A PDF needs at least one page — undo a deletion or keep one page.</string>
+    <string name="status_saved_app_storage">Saved in Qirtas app storage (Android/data)</string>
     <string name="status_save_failed">Save failed</string>
+    <string name="status_delete_failed">Could not delete the document. Try again.</string>
     <string name="pdf_corrupt">This PDF is damaged and can\'t be opened.</string>
     <string name="pdf_password_protected">This PDF is password-protected and can\'t be opened here.</string>
+    <string name="status_jpg_failed">JPG export failed</string>
     <string name="status_jpg_saved">JPGs saved to Downloads/Qirtas</string>
     <string name="status_txt_saved">TXT saved to Downloads/Qirtas</string>
     <string name="status_share_failed">Share failed</string>
@@ -219,6 +229,7 @@
     <string name="camera_auto_capture">Auto-capture</string>
     <string name="camera_auto_capture_desc">Capture automatically when a full document is detected and steady</string>
     <string name="settings_lock_title">App lock</string>
+    <string name="lock_ui_gate_note">Screen lock only — your files stay unencrypted on this device.</string>
     <string name="lock_change_pin">Change PIN</string>
     <string name="lock_disable">Disable lock</string>
     <string name="lock_set_pin_button">Set PIN</string>
@@ -229,6 +240,10 @@
     <string name="backup_choose_folder">Choose folder</string>
     <string name="backup_folder_chosen">Folder: %1$s</string>
     <string name="backup_saved">Backup saved: %1$s</string>
+    <plurals name="backup_missing_files">
+        <item quantity="one">%1$d file is missing from the backup.</item>
+        <item quantity="other">%1$d files are missing from the backup.</item>
+    </plurals>
     <string name="backup_failed">Backup failed</string>
     <string name="signature_library_title">My signatures</string>
     <string name="signature_stamp_defaults">Stamp defaults</string>

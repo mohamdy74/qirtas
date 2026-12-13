@@ -67,7 +67,7 @@ class PaddleOcrEngine(context: Context) : OcrEngine {
             } finally {
                 // crop shares the source bitmap's pixels (refcounted) —
                 // recycling it frees this view without touching `bitmap`.
-                if (!crop.isRecycled) crop.recycle()
+                if (crop !== bitmap && !crop.isRecycled) crop.recycle()
             }
         }.sortedWith(compareBy({ it.boxCenterY() }, { it.boxMinX() }))
 
@@ -136,7 +136,7 @@ class PaddleOcrEngine(context: Context) : OcrEngine {
             // and the resized bitmap was never recycled.
             contours.forEach { it.release() }
             prob.release(); binary.release(); kernel.release(); hierarchy.release()
-            if (!resized.isRecycled) resized.recycle()
+            if (resized !== bitmap && !resized.isRecycled) resized.recycle()
         }
     }
 
@@ -172,7 +172,7 @@ class PaddleOcrEngine(context: Context) : OcrEngine {
             val ordered = if (isArabic) BidiReorder.visualToLogical(text) else text
             return ordered to conf
         } finally {
-            if (!resized.isRecycled) resized.recycle()
+            if (resized !== crop && !resized.isRecycled) resized.recycle()
         }
     }
 

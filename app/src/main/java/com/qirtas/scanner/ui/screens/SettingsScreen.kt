@@ -300,6 +300,14 @@ fun SettingsScreen(
                     }
                 }
             }
+            Text(
+                text = stringResource(R.string.lock_ui_gate_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+            )
         }
 
         // Local backup (v1): one zip. Destination: the app's own "backup"

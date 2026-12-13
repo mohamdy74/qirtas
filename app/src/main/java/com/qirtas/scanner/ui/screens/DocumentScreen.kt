@@ -1,7 +1,7 @@
 package com.qirtas.scanner.ui.screens
 
-import android.content.ContentValues
 import android.content.Intent
+import android.os.Build
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.provider.MediaStore
@@ -53,6 +53,7 @@ import com.qirtas.scanner.SignatureStampManager
 import com.qirtas.scanner.data.Page
 import com.qirtas.scanner.data.Tag
 import com.qirtas.scanner.docx.DocxExporter
+import com.qirtas.scanner.storage.PublicMediaWriter
 import com.qirtas.scanner.ui.ScannerViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -224,38 +225,39 @@ fun DocumentScreen(
                 scope.launch {
                     val id = docId.toLongOrNull() ?: return@launch
                     val name = viewModel.exportPdfToDownloads(id, password.ifBlank { null }, stamp = stampSignature)
-                    status = if (name != null) context.getString(R.string.status_pdf_saved, name)
-                    else context.getString(R.string.status_pdf_failed)
+                    status = if (name != null) {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                            context.getString(R.string.status_saved_app_storage)
+                        } else {
+                            context.getString(R.string.status_pdf_saved, name)
+                        }
+                    } else context.getString(R.string.status_pdf_failed)
                 }
             }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.export_pdf), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             Button(onClick = {
                 scope.launch(Dispatchers.IO) {
-                    try {
-                    pages.forEachIndexed { i, p ->
+                    var allOk = pages.isNotEmpty()
+                    for ((i, p) in pages.withIndex()) {
                         // A bounded decode (maxSide 3000) is used here (export quality),
                         // one page at a time from the file, recycled after
                         // writing — never a whole-document bitmap map.
                         val bmp = viewModel.loadBitmap(viewModel.pageFile(p), maxSide = 3000)
-                            ?: return@forEachIndexed
+                        if (bmp == null) { allOk = false; continue }
                         try {
-                            val values = ContentValues().apply {
-                                put(MediaStore.MediaColumns.DISPLAY_NAME, "${title}_p${i + 1}.jpg")
-                                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                                put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Qirtas")
-                            }
-                            val uri = context.contentResolver.insert(
-                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
-                            ) ?: return@forEachIndexed
-                            context.contentResolver.openOutputStream(uri)?.use {
-                                bmp.compress(Bitmap.CompressFormat.JPEG, 92, it)
-                            }
+                            val ok = PublicMediaWriter.write(
+                                context,
+                                "${title}_p${i + 1}.jpg",
+                                "image/jpeg",
+                                "Pictures/Qirtas",
+                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                            ) { out -> bmp.compress(Bitmap.CompressFormat.JPEG, 92, out) }
+                            if (!ok) allOk = false
                         } finally {
                             bmp.recycle()
                         }
                     }
-                    withContext(Dispatchers.Main) { status = context.getString(R.string.status_jpg_saved) }
-                    } catch (e: Throwable) {
-                        withContext(Dispatchers.Main) { status = "JPG export failed" }
+                    withContext(Dispatchers.Main) {
+                        status = context.getString(if (allOk) R.string.status_jpg_saved else R.string.status_jpg_failed)
                     }
                 }
             }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.export_jpg), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
@@ -264,20 +266,16 @@ fun DocumentScreen(
             Button(onClick = {
                 scope.launch(Dispatchers.IO) {
                     val text = pages.joinToString("\n\n--- page break ---\n\n") { it.ocrText }
-                    val values = ContentValues().apply {
-                        put(MediaStore.MediaColumns.DISPLAY_NAME, "$title.txt")
-                        put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Qirtas")
+                    val ok = PublicMediaWriter.write(
+                        context,
+                        "$title.txt",
+                        "text/plain",
+                        "Download/Qirtas",
+                        MediaStore.Files.getContentUri("external")
+                    ) { out -> out.write(text.toByteArray()) }
+                    withContext(Dispatchers.Main) {
+                        status = context.getString(if (ok) R.string.status_txt_saved else R.string.status_save_failed)
                     }
-                    val uri = context.contentResolver.insert(
-                        MediaStore.Files.getContentUri("external"), values
-                    )
-                    uri?.let {
-                        context.contentResolver.openOutputStream(it)?.use { out ->
-                            out.write(text.toByteArray())
-                        }
-                    }
-                    withContext(Dispatchers.Main) { status = context.getString(R.string.status_txt_saved) }
                 }
             }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.export_txt), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             Button(onClick = {
@@ -301,27 +299,20 @@ fun DocumentScreen(
                         return@launch
                     }
                     val fileName = "${title.ifBlank { "document" }}.docx"
-                    val values = ContentValues().apply {
-                        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                        put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Qirtas")
-                    }
-                    val uri = context.contentResolver.insert(
-                        MediaStore.Files.getContentUri("external"), values
-                    )
-                    if (uri == null) {
-                        withContext(Dispatchers.Main) {
-                            status = context.getString(R.string.status_docx_failed)
-                        }
-                        return@launch
-                    }
                     val tmp = File(context.cacheDir, "export.docx")
                     DocxExporter.exportDocx(texts, tmp)
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        tmp.inputStream().use { it.copyTo(out) }
-                    }
+                    val ok = PublicMediaWriter.write(
+                        context,
+                        fileName,
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        "Download/Qirtas",
+                        MediaStore.Files.getContentUri("external")
+                    ) { out -> tmp.inputStream().use { it.copyTo(out) } }
                     withContext(Dispatchers.Main) {
-                        status = context.getString(R.string.status_docx_saved, fileName)
+                        status = context.getString(
+                            if (ok) R.string.status_docx_saved else R.string.status_docx_failed,
+                            fileName
+                        )
                     }
                 }
             }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stringResource(R.string.export_docx), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
@@ -363,13 +354,15 @@ fun DocumentScreen(
             scope.launch {
                 val id = docId.toLongOrNull() ?: return@launch
                 // Drop stale export files so the share below picks the fresh one.
+                // Exports stage under cacheDir/shared/ (the FileProvider cache root).
+                val sharedDir = File(context.cacheDir, "shared").apply { mkdirs() }
                 listOf("export_${id}.pdf", "export_${id}_stamped.pdf", "export_${id}_protected.pdf")
-                    .forEach { File(context.cacheDir, it).delete() }
+                    .forEach { File(sharedDir, it).delete() }
                 val name = viewModel.exportPdfToDownloads(id, password.ifBlank { null }, stamp = stampSignature)
                 if (name == null) { status = context.getString(R.string.status_share_failed); return@launch }
                 val file = listOf("export_${id}_protected.pdf", "export_${id}_stamped.pdf", "export_${id}.pdf")
-                    .map { File(context.cacheDir, it) }
-                    .firstOrNull { it.exists() } ?: File(context.cacheDir, "export_${id}.pdf")
+                    .map { File(sharedDir, it) }
+                    .firstOrNull { it.exists() } ?: File(sharedDir, "export_${id}.pdf")
                 try {
                     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                     val intent = Intent(Intent.ACTION_SEND).apply {

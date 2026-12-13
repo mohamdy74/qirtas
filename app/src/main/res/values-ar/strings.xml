@@ -40,7 +40,17 @@
     <!-- Phase 1: PDF toolkit -->
     <string name="import_images">تحويل الصور إلى PDF</string>
     <string name="search_pdfs">ابحث في ملفات PDF…</string>
+    <string name="search_clear">مسح البحث</string>
     <string name="empty_pdfs">لا توجد ملفات PDF بعد — استورد ملفًا، أو حوّل الصور إلى PDF.</string>
+    <string name="files_no_search_results">لا توجد ملفات PDF تطابق البحث. جرّب اسمًا آخر.</string>
+    <plurals name="files_selected_count">
+        <item quantity="zero">لم يتم تحديد أي ملفات</item>
+        <item quantity="one">تم تحديد ملف واحد</item>
+        <item quantity="two">تم تحديد ملفين</item>
+        <item quantity="few">تم تحديد %1$d ملفات</item>
+        <item quantity="many">تم تحديد %1$d ملفًا</item>
+        <item quantity="other">تم تحديد %1$d ملف</item>
+    </plurals>
     <string name="share">مشاركة</string>
     <string name="print">طباعة</string>
     <string name="export_images">تصدير الصور</string>
@@ -139,9 +149,13 @@
     <string name="run_ocr_button">تشغيل OCR (إنجليزي+عربي)</string>
     <string name="status_pdf_saved">تم حفظ PDF في Downloads/Qirtas/%1$s</string>
     <string name="status_pdf_failed">فشل تصدير PDF</string>
+    <string name="pdf_delete_all_pages">يحتاج ملف PDF إلى صفحة واحدة على الأقل — تراجع عن حذف أو أبقِ صفحة واحدة.</string>
+    <string name="status_saved_app_storage">تم الحفظ في مساحة تخزين التطبيق (Android/data)</string>
     <string name="status_save_failed">فشل الحفظ</string>
+    <string name="status_delete_failed">تعذر حذف المستند. حاول مرة أخرى.</string>
     <string name="pdf_corrupt">هذا الملف تالف ولا يمكن فتحه.</string>
     <string name="pdf_password_protected">هذا الملف محمي بكلمة سر ولا يمكن فتحه هنا.</string>
+    <string name="status_jpg_failed">فشل تصدير JPG</string>
     <string name="status_jpg_saved">تم حفظ الصور JPG في Downloads/Qirtas</string>
     <string name="status_txt_saved">تم حفظ TXT في Downloads/Qirtas</string>
     <string name="status_share_failed">فشلت المشاركة</string>
@@ -231,6 +245,7 @@
     <string name="camera_auto_capture">التقاط تلقائي</string>
     <string name="camera_auto_capture_desc">يلتقط تلقائياً عند اكتشاف مستند كامل وثابت</string>
     <string name="settings_lock_title">قفل التطبيق</string>
+    <string name="lock_ui_gate_note">قفل شاشة فقط — ملفاتك تبقى غير مشفرة على هذا الجهاز.</string>
     <string name="lock_change_pin">تغيير الرقم السري</string>
     <string name="lock_disable">إيقاف القفل</string>
     <string name="lock_set_pin_button">تعيين رقم سري</string>
@@ -241,6 +256,14 @@
     <string name="backup_choose_folder">اختيار مجلد</string>
     <string name="backup_folder_chosen">المجلد: %1$s</string>
     <string name="backup_saved">تم حفظ النسخة الاحتياطية: %1$s</string>
+    <plurals name="backup_missing_files">
+        <item quantity="zero">لا توجد ملفات مفقودة من النسخة الاحتياطية.</item>
+        <item quantity="one">هناك ملف واحد مفقود من النسخة الاحتياطية.</item>
+        <item quantity="two">هناك ملفان مفقودان من النسخة الاحتياطية.</item>
+        <item quantity="few">هناك %1$d ملفات مفقودة من النسخة الاحتياطية.</item>
+        <item quantity="many">هناك %1$d ملفًا مفقودًا من النسخة الاحتياطية.</item>
+        <item quantity="other">هناك %1$d ملف مفقود من النسخة الاحتياطية.</item>
+    </plurals>
     <string name="backup_failed">فشل النسخ الاحتياطي</string>
     <string name="signature_library_title">توقيعاتي</string>
     <string name="signature_stamp_defaults">إعدادات الختم الافتراضية</string>

@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.GridView
@@ -64,6 +65,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -190,8 +195,18 @@ fun FilesScreen(
         OutlinedTextField(
             value = query,
             onValueChange = { viewModel.setQuery(it) },
-            placeholder = { Text(stringResource(R.string.search_pdfs)) },
+            label = { Text(stringResource(R.string.search_pdfs)) },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { viewModel.setQuery("") }) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.search_clear)
+                        )
+                    }
+                }
+            },
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
@@ -284,6 +299,10 @@ fun FilesScreen(
                     .fillMaxWidth()
                     .padding(bottom = 8.dp)
             ) {
+                Text(
+                    text = pluralStringResource(R.plurals.files_selected_count, selectedRecords.size, selectedRecords.size),
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -359,7 +378,7 @@ fun FilesScreen(
             }
         }
         if (ordered.isEmpty()) {
-            Text(stringResource(R.string.empty_pdfs))
+            Text(stringResource(if (query.isBlank()) R.string.empty_pdfs else R.string.files_no_search_results))
         } else if (listView) {
             LazyColumn(
                 contentPadding = PaddingValues(bottom = 16.dp),
@@ -426,7 +445,12 @@ fun FilesScreen(
             }
         }
         if (status.isNotEmpty()) {
-            Text(text = status, modifier = Modifier.padding(vertical = 8.dp))
+            Text(
+                text = status,
+                modifier = Modifier
+                    .padding(vertical = 8.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+            )
         }
         previewRecord?.let { record ->
             QuickPreviewDialog(
@@ -571,7 +595,7 @@ private fun FileCard(
             Checkbox(
                 checked = selected,
                 onCheckedChange = onSelectChange,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(48.dp)
             )
             Text(
                 text = bidiWrap(record.name),
